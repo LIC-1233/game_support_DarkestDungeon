@@ -1,0 +1,13 @@
+[project]
+name = "game-support-darkestdungeon"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["psutil>=7.0.0", "pyqt6==6.7.0", "vdf>=3.4"]
+
+[dependency-groups]
+dev = ["mobase-stubs==2.5.1a0", "types-psutil>=7.0.0.20250401"]
+
+[tool.pyright]
+reportMissingModuleSource = false
