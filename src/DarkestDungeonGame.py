@@ -4,7 +4,7 @@ from pathlib import Path
 from PyQt6.QtGui import QIcon
 from PyQt6.QtCore import QDir, QFileInfo, QStandardPaths
 
-from DarkestDungeonSave import DarkestDungeonSaveGame
+from .DarkestDungeonSave import DarkestDungeonSaveGame
 from .utils.steam_utils import find_steam_path
 
 
@@ -93,7 +93,7 @@ class DarkestDungeonGame(mobase.IPluginGame):
         return self.GameSupportURL
 
     def binaryName(self: mobase.IPluginGame) -> str:
-        return "_windowsnosteam//darkest.exe"
+        return "_windowsnosteam/win64/darkest.exe"
 
     def getLauncherName(self) -> str:
         return ""
@@ -105,7 +105,7 @@ class DarkestDungeonGame(mobase.IPluginGame):
         pass
 
     def dataDirectory(self: mobase.IPluginGame) -> QDir:
-        return QDir("mods//!!MOD")
+        return QDir(self.gameDirectory().absoluteFilePath("mods/!!MOD"))
 
     def detectGame(self):
         if self.GameSteamId in self.steam_games:
@@ -158,7 +158,9 @@ class DarkestDungeonGame(mobase.IPluginGame):
 
     def listSaves(self, folder: QDir) -> list[mobase.ISaveGame]:
         folder = self.savesDirectory()
-        profiles: list[Path] = list(Path(folder.absolutePath()).glob("profile_[0-8]"))
+        profiles: list[Path] = list(
+            Path(folder.absolutePath()).rglob("persist.game.json")
+        )
         # profile_9 是对战模式存档
         return [DarkestDungeonSaveGame(path) for path in profiles]
 

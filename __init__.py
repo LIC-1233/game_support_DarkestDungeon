@@ -1,6 +1,6 @@
 import mobase
 
-from src.DarkestDungeonGame import DarkestDungeonGame
+from .src.DarkestDungeonGame import DarkestDungeonGame
 
 
 def createPlugins():

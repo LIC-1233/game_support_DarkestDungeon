@@ -20,13 +20,13 @@ class DarkestDungeonSaveGame(mobase.ISaveGame):
         return ""
 
     def __init__(self, filepath: Path):
-        self._filepath = filepath
-        dataPath: Path = filepath.joinpath("persist.game.json")
+        super().__init__()
+        self._filepath = filepath.parent
         self.name: str = ""
-        if self.isBinary(dataPath):
-            self.loadBinarySaveFile(dataPath)
+        if self.isBinary(filepath):
+            self.loadBinarySaveFile(filepath)
         else:
-            self.loadJSONSaveFile(dataPath)
+            self.loadJSONSaveFile(filepath)
 
     def allFiles(self) -> list[str]:
         return [str(i) for i in self._filepath.rglob("*.json")]
