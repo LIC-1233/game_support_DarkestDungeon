@@ -4,6 +4,8 @@ from pathlib import Path
 from PyQt6.QtGui import QIcon
 from PyQt6.QtCore import QDir, QStandardPaths
 
+from .DarkestDungeonModDataChecker import DarkestDungeonModDataChecker
+
 from .DarkestDungeonModDataContent import DarkestDungeonModDataContent
 
 from .DarkestDungeonSave import DarkestDungeonSaveGame, DarkestDungeonSaveGameInfo
@@ -51,6 +53,7 @@ class DarkestDungeonGame(mobase.IPluginGame):
         self._organizer = organizer
         self._register_feature(DarkestDungeonSaveGameInfo(self))
         self._register_feature(DarkestDungeonModDataContent(self._organizer.modsPath()))
+        self._register_feature(DarkestDungeonModDataChecker())
         return True
 
     def name(self) -> str:
