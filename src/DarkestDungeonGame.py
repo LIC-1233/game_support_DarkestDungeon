@@ -4,6 +4,8 @@ from pathlib import Path
 from PyQt6.QtGui import QIcon
 from PyQt6.QtCore import QDir, QStandardPaths
 
+from .DarkestDungeonModDataContent import DarkestDungeonModDataContent
+
 from .DarkestDungeonSave import DarkestDungeonSaveGame, DarkestDungeonSaveGameInfo
 from .utils.steam_utils import find_steam_path
 
@@ -47,9 +49,8 @@ class DarkestDungeonGame(mobase.IPluginGame):
 
     def init(self, organizer: mobase.IOrganizer) -> bool:
         self._organizer = organizer
-        self._organizer.gameFeatures().registerFeature(
-            self, DarkestDungeonSaveGameInfo(self), 0, True
-        )
+        self._register_feature(DarkestDungeonSaveGameInfo(self))
+        self._register_feature(DarkestDungeonModDataContent(self._organizer.modsPath()))
         return True
 
     def name(self) -> str:
@@ -193,5 +194,7 @@ class DarkestDungeonGame(mobase.IPluginGame):
     def setGamePath(self, path: str | Path) -> None:
         self._gamePath = str(path)
 
+    def _register_feature(self, feature: mobase.GameFeature) -> bool:
+        return self._organizer.gameFeatures().registerFeature(self, feature, 0, True)
 
 DarkestDungeonGame.setup()
