@@ -1,11 +1,14 @@
-import shutil
+import logging
 import mobase
 from pathlib import Path
 from PyQt6.QtGui import QIcon
-from PyQt6.QtCore import QDir, QFileInfo, QStandardPaths
+from PyQt6.QtCore import QDir, QStandardPaths
 
-from .DarkestDungeonSave import DarkestDungeonSaveGame
+from .DarkestDungeonSave import DarkestDungeonSaveGame, DarkestDungeonSaveGameInfo
 from .utils.steam_utils import find_steam_path
+
+logger = logging.getLogger()
+logger.setLevel(logging.DEBUG)
 
 
 class DarkestDungeonGame(mobase.IPluginGame):
@@ -44,6 +47,9 @@ class DarkestDungeonGame(mobase.IPluginGame):
 
     def init(self, organizer: mobase.IOrganizer) -> bool:
         self._organizer = organizer
+        self._organizer.gameFeatures().registerFeature(
+            self, DarkestDungeonSaveGameInfo(self), 0, True
+        )
         return True
 
     def name(self) -> str:
@@ -93,7 +99,17 @@ class DarkestDungeonGame(mobase.IPluginGame):
         return self.GameSupportURL
 
     def binaryName(self: mobase.IPluginGame) -> str:
-        return "_windowsnosteam/win64/darkest.exe"
+        possible_paths = [
+            "_windows/win64/Darkest.exe",
+            "_windows/Darkest.exe",
+        ]
+        for path in possible_paths:
+            full_path = self.gameDirectory().absoluteFilePath(path)
+            if Path(full_path).exists():
+                return path
+        raise FileNotFoundError(
+            f"Binary file not found in any of the expected paths: {possible_paths}"
+        )
 
     def getLauncherName(self) -> str:
         return ""
@@ -105,7 +121,9 @@ class DarkestDungeonGame(mobase.IPluginGame):
         pass
 
     def dataDirectory(self: mobase.IPluginGame) -> QDir:
-        return QDir(self.gameDirectory().absoluteFilePath("mods/!!MOD"))
+        data_dir = self.gameDirectory().absoluteFilePath("mods/!!MOD")
+        Path(data_dir).mkdir(parents=True, exist_ok=True)
+        return QDir(data_dir)
 
     def detectGame(self):
         if self.GameSteamId in self.steam_games:
@@ -144,22 +162,17 @@ class DarkestDungeonGame(mobase.IPluginGame):
         return None
 
     def savesDirectory(self) -> QDir:
-        documentsSaves = QDir(
-            "{}/Darkest".format(
-                QStandardPaths.writableLocation(
-                    QStandardPaths.StandardLocation.DocumentsLocation
-                )
-            )
-        )
-        if self.is_steam():
-            if cloudSaves := self.getCloudSaveDirectory():
-                return QDir(cloudSaves)
-        return documentsSaves
+        if self.is_steam() and (save_dir := self.getCloudSaveDirectory()):
+            pass
+        else:
+            save_dir = f"{QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)}/Darkest"
+
+        return QDir(save_dir)
 
     def listSaves(self, folder: QDir) -> list[mobase.ISaveGame]:
         folder = self.savesDirectory()
         profiles: list[Path] = list(
-            Path(folder.absolutePath()).rglob("persist.game.json")
+            Path(folder.absolutePath()).glob("profile_[0-8]/persist.game.json")
         )
         # profile_9 是对战模式存档
         return [DarkestDungeonSaveGame(path) for path in profiles]
@@ -170,17 +183,7 @@ class DarkestDungeonGame(mobase.IPluginGame):
     def initializeProfile(
         self, directory: QDir, settings: mobase.ProfileSetting
     ) -> None:
-        if settings & mobase.ProfileSetting.CONFIGURATION:
-            for iniFile in self.iniFiles():
-                try:
-                    shutil.copyfile(
-                        self.documentsDirectory().absoluteFilePath(iniFile),
-                        directory.absoluteFilePath(QFileInfo(iniFile).fileName()),
-                    )
-                except FileNotFoundError:
-                    Path(
-                        directory.absoluteFilePath(QFileInfo(iniFile).fileName())
-                    ).touch()
+        return
 
     def gameVersion(self) -> str:
         return mobase.getFileVersion(
