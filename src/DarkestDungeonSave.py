@@ -65,7 +65,7 @@ class DarkestDungeonSaveGame(mobase.ISaveGame):
             fp.seek(8, 0)
             headerLength = int.from_bytes(fp.read(4), "little")
             if headerLength != 64:
-                raise ValueError("Header Length is not 64: " + str(headerLength))
+                raise ValueError("Save Header Length incorrect, cant read save file")
             fp.seek(4, 1)
 
             # meta1Size = int.from_bytes(fp.read(4), "little")
