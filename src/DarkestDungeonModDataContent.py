@@ -1,5 +1,7 @@
 from pathlib import Path
+
 import mobase
+
 
 class DarkestDungeonModDataContent(mobase.ModDataContent):
     def __init__(self, modPath: str):

@@ -1,16 +1,15 @@
-from io import BytesIO
 import json
-import logging
-from pathlib import Path
 import struct
+from io import BytesIO
+from pathlib import Path
 from typing import Any, Literal, Sequence
-from PyQt6.QtCore import Qt, QDateTime
+
+import mobase
+from PyQt6.QtCore import QDateTime, Qt
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
-import mobase
 
-logger = logging.getLogger()
-logger.setLevel(logging.DEBUG)
+from .utils.logger import logger
 
 
 class DarkestDungeonSaveGame(mobase.ISaveGame):
@@ -400,7 +399,7 @@ class persist:
                 tempArr = valueBytes[alignment_skip : alignment_skip + 8]
                 return [
                     int.from_bytes(tempArr[0:4], "little"),
-                    int.from_bytes(tempArr[4:4], "little"),
+                    int.from_bytes(tempArr[4:8], "little"),
                 ]
         return False
 
@@ -447,7 +446,7 @@ class persist:
         meta1nodeManager.parse_raw(
             BytesIO(fp.read(numMeta1Entries * 16)), numMeta1Entries
         )
-        logger.debug(meta1nodeManager.to_dict())
+        # logger.debug(meta1nodeManager.to_dict())
 
         fp.seek(meta2Offset, 0)
         meta2DataLength = dataOffset - meta2Offset
@@ -513,14 +512,14 @@ class persist:
                 fp.seek(entry_offset + name_length, 0)
                 valueBytes = fp.read(value_length)
                 if name == "raw_data":
-                    logger.debug(valueBytes[alignment_skip + 4 :])
+                    # logger.debug(valueBytes[alignment_skip + 4 :])
                     return persist.persist_parser(valueBytes[alignment_skip + 4 :])
                 if hardcoded_value := persist.parse_hardcoded_type(
                     name, valueBytes, alignment_skip, aligned_size
                 ):
                     return hardcoded_value
                 if value_length == 1:
-                    logger.debug(valueBytes[0])
+                    # logger.debug(valueBytes[0])
                     if valueBytes[0] >= 0x20 and valueBytes[0] <= 0x7E:
                         return bytes.decode(valueBytes, "utf-8")
                     else:
@@ -550,7 +549,7 @@ class persist:
                     str_len = int.from_bytes(
                         valueBytes[alignment_skip : alignment_skip + 4], "little"
                     )
-                    logger.debug(str_len)
+                    # logger.debug(str_len)
                     if aligned_size == str_len + 4:
                         strBytes = valueBytes[
                             alignment_skip + 4 : alignment_skip + 4 + str_len - 1
@@ -574,10 +573,10 @@ class persist:
                 aligned_size,
             )
 
-            logger.debug(
-                f"is_raw:{is_raw}\tnameLength:{name_length}\tmeta1_block_index:{meta1_index}\talignment:{4 - (dataOffset + meta2_entry[1] + name_length) % 4}\tvalueLength{value_length}"
-            )
-            logger.debug(f"name:{name}\tvalue:{value}")
+            # logger.debug(
+            #     f"is_raw:{is_raw}\tnameLength:{name_length}\tmeta1_block_index:{meta1_index}\talignment:{4 - (dataOffset + meta2_entry[1] + name_length) % 4}\tvalueLength{value_length}"
+            # )
+            # logger.debug(f"name:{name}\tvalue:{value}")
             if is_raw:
                 if node := meta1nodeManager.get_node(meta1_index):
                     node.set_key(name)

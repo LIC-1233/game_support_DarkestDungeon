@@ -1,18 +1,13 @@
-import logging
-import mobase
 from pathlib import Path
-from PyQt6.QtGui import QIcon
+
+import mobase
 from PyQt6.QtCore import QDir, QStandardPaths
+from PyQt6.QtGui import QIcon
 
 from .DarkestDungeonModDataChecker import DarkestDungeonModDataChecker
-
 from .DarkestDungeonModDataContent import DarkestDungeonModDataContent
-
 from .DarkestDungeonSave import DarkestDungeonSaveGame, DarkestDungeonSaveGameInfo
 from .utils.steam_utils import find_steam_path
-
-logger = logging.getLogger()
-logger.setLevel(logging.DEBUG)
 
 
 class DarkestDungeonGame(mobase.IPluginGame):
@@ -199,5 +194,6 @@ class DarkestDungeonGame(mobase.IPluginGame):
 
     def _register_feature(self, feature: mobase.GameFeature) -> bool:
         return self._organizer.gameFeatures().registerFeature(self, feature, 0, True)
+
 
 DarkestDungeonGame.setup()
