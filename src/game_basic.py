@@ -4,13 +4,11 @@ import mobase
 from PyQt6.QtCore import QDir, QStandardPaths
 from PyQt6.QtGui import QIcon
 
-from .DarkestDungeonModDataChecker import DarkestDungeonModDataChecker
-from .DarkestDungeonModDataContent import DarkestDungeonModDataContent
-from .DarkestDungeonSave import DarkestDungeonSaveGame, DarkestDungeonSaveGameInfo
+from .save import DarkestDungeonSaveGame
 from .utils.steam_utils import find_steam_path
 
 
-class DarkestDungeonGame(mobase.IPluginGame):
+class DarkestDungeonGameBasic(mobase.IPluginGame):
     steam_games: dict[str, Path]
     gog_games: dict[str, Path]
     _organizer: mobase.IOrganizer
@@ -35,21 +33,14 @@ class DarkestDungeonGame(mobase.IPluginGame):
         from .utils.gog_utils import find_games as find_gog_games
         from .utils.steam_utils import find_games as find_steam_games
 
-        DarkestDungeonGame.steam_games = find_steam_games()
-        DarkestDungeonGame.gog_games = find_gog_games()
+        DarkestDungeonGameBasic.steam_games = find_steam_games()
+        DarkestDungeonGameBasic.gog_games = find_gog_games()
 
     def is_steam(self) -> bool:
         return self.GameSteamId in self.steam_games
 
     def __init__(self):
         super().__init__()
-
-    def init(self, organizer: mobase.IOrganizer) -> bool:
-        self._organizer = organizer
-        self._register_feature(DarkestDungeonSaveGameInfo(self))
-        self._register_feature(DarkestDungeonModDataContent(self._organizer.modsPath()))
-        self._register_feature(DarkestDungeonModDataChecker())
-        return True
 
     def name(self) -> str:
         return self.Name
@@ -194,6 +185,3 @@ class DarkestDungeonGame(mobase.IPluginGame):
 
     def _register_feature(self, feature: mobase.GameFeature) -> bool:
         return self._organizer.gameFeatures().registerFeature(self, feature, 0, True)
-
-
-DarkestDungeonGame.setup()

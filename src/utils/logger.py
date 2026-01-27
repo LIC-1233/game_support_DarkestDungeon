@@ -1,8 +1,14 @@
 import logging
 
+handler = logging.FileHandler("logs/darkestdungeon.log", "w", "utf-8")
+handler.setFormatter(
+    logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(module)s.%(funcName)s: %(message)s"
+    )
+)
 logger = logging.getLogger("darkestdungeon")
-
 logger.setLevel(logging.INFO)
+logger.addHandler(handler)
 
 
 def set_debug_level(debug_enabled: bool):

@@ -1,9 +1,18 @@
 import json
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
-from ..utils.logger import logger
+from charset_normalizer import from_path
+
+from .logger import logger
+
+
+@dataclass
+class mergeFile_regex_data:
+    regex: str
+    identifier: Set[str]
 
 
 class JsonMerger:
@@ -82,7 +91,10 @@ class JsonMerger:
         for path in paths:
             result_temp: Dict[str, Dict[Tuple[str, ...], Any]] = defaultdict(dict)
             try:
-                content = path.read_text("utf-8")
+                results = from_path(path).best()
+                if not results:
+                    raise ValueError(f"cant get encoding of {path}")
+                content = path.read_text(results.encoding)
                 parsed_data: Dict[str, Union[List[Any], Dict[str, str]]] = json.loads(
                     content
                 )

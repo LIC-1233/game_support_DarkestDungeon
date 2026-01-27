@@ -1,0 +1,16 @@
+    <project>
+        <PreviewIconFile>preview_icon.png</PreviewIconFile>
+        <ItemDescriptionShort/>
+        <ModDataPath></ModDataPath>
+        <Title>merge mod</Title>
+        <Language>english</Language>
+        <UpdateDetails/>                                                                                                                      
+        <Visibility>private</Visibility>
+        <UploadMode>dont_submit</UploadMode>
+        <VersionMajor>1</VersionMajor>
+        <VersionMinor>0</VersionMinor>
+        <TargetBuild>0</TargetBuild>
+        <Tags/>
+        <ItemDescription/>
+        <PublishedFileId>0000000000</PublishedFileId>
+    </project>

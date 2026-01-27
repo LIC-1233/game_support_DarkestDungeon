@@ -8,3 +8,10 @@ wheels/
 
 # Virtual environments
 .venv
+lib
+
+# Vscode
+.vscode
+
+# test files
+tests/experiments

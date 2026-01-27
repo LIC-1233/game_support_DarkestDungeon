@@ -9,6 +9,7 @@ from PyQt6.QtCore import QDateTime, Qt
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from .config import ASSETS_PATH
 from .utils.logger import logger
 
 
@@ -134,7 +135,7 @@ class DarkestDungeonSaveGameInfoWidget(mobase.ISaveGameInfoWidget):
 
     def __init__(self, parent: QWidget, game: mobase.IPluginGame):
         super().__init__(parent)
-        asset_path = Path("plugins/game_support_DarkestDungeon/assets")
+        asset_path = ASSETS_PATH
         self._Vlayout = QVBoxLayout()
         self._save_name = QLabel()
         self._game_mode = QLabel()
