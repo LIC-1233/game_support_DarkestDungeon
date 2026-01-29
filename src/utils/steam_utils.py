@@ -181,6 +181,38 @@ def find_games() -> dict[str, Path]:
     return games
 
 
+def find_workshop_acf() -> dict[str, Path]:
+    """
+    Find the list of Steam games workshop acf.
+
+    Returns:
+        A mapping from Steam game ID to workshop acf locations for available
+        Steam games.
+    """
+    steam_path = find_steam_path()
+    if not steam_path:
+        return {}
+
+    library_vdf_path = steam_path.joinpath("steamapps", "libraryfolders.vdf")
+
+    try:
+        library_folders = parse_library_info(library_vdf_path)
+        library_folders.append(LibraryFolder(steam_path))
+    except FileNotFoundError:
+        return {}
+
+    workshops: dict[str, Path] = {}
+    for library in library_folders:
+        for game in library.games:
+            workshop = Path(library.path).joinpath(
+                "steamapps", "workshop", f"appworkshop_{game.appid}.acf"
+            )
+            if workshop.exists():
+                workshops[game.appid] = workshop
+
+    return workshops
+
+
 if __name__ == "__main__":
     games = find_games()
     for k, v in games.items():

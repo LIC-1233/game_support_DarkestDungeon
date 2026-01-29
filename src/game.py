@@ -7,6 +7,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import mobase
+import psutil
+import vdf
 from charset_normalizer import from_path
 
 from .config import (
@@ -22,6 +24,7 @@ from .mod_data_content import DarkestDungeonModDataContent
 from .save import DarkestDungeonSaveGameInfo
 from .utils.json_merger import JsonMerger
 from .utils.logger import logger
+from .utils.steam_utils import find_workshop_acf
 from .utils.trinket_rarity_merger import trinket_rarity_merge
 
 
@@ -38,6 +41,7 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
         self._register_feature(DarkestDungeonSaveGameInfo(self))
         self._register_feature(DarkestDungeonModDataContent(self._organizer.modsPath()))
         self._register_feature(DarkestDungeonModDataChecker())
+        organizer.onAboutToRun(self.prerun_check)
         self.overwrite_path = Path(self._organizer.overwritePath())
         self.mod_path = Path(self._organizer.modsPath())
         return True
@@ -49,6 +53,25 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
                 mod_names.append(i)
         return mod_names
 
+    def prerun_check(self, file: str, location, arguments: str) -> bool:
+        def is_steam_runing() -> bool:
+            for pid in psutil.pids():
+                try:
+                    if psutil.Process(pid).name() == "steam.exe":
+                        return True
+                except Exception:
+                    pass
+            return False
+
+        if not is_steam_runing() and Path(file).name == "darkest.exe":
+            raise OSError(
+                "Steam 没有运行！ 先运行Steam！\nSteam is not running! RUN STEAM FIRST!"
+            )
+        if "skipvalidation" not in arguments.split(" "):
+            raise OSError(
+                "启动参数缺少 skipvalidation 参数！\nMissing skipvalidation parameter in launch parameters!"
+            )
+        return True
     def mappings(self) -> list[mobase.Mapping]:
         mapper = Mapper(self)
         return mapper.mapping()
