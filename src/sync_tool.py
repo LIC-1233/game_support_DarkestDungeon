@@ -14,6 +14,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (
     QDialog,
+    QHBoxLayout,
     QHeaderView,
     QLabel,
     QMessageBox,
@@ -218,8 +219,8 @@ class ColumnDefinition:
 class SyncTableModel(QAbstractTableModel):
     # 定义字段映射和表头标签，包括宽度设置
     COLUMNS = [
-        ColumnDefinition("id", "ID", ColumnType.TEXT, WidthType.STRETCH, weight=0.8),
-        ColumnDefinition("icon1", "源图标", ColumnType.ICON, WidthType.FIXED, 40),
+        ColumnDefinition("id", "ID", ColumnType.TEXT, WidthType.FIXED, 90),
+        ColumnDefinition("icon1", "源图标", ColumnType.ICON, WidthType.FIXED, 140),
         ColumnDefinition("name1", "源名称", ColumnType.TEXT, WidthType.STRETCH),
         ColumnDefinition(
             "describe1", "源描述", ColumnType.TEXT, WidthType.STRETCH, weight=1.25
@@ -228,7 +229,7 @@ class SyncTableModel(QAbstractTableModel):
             "path1", "源路径", ColumnType.PATH, WidthType.STRETCH, weight=1.67
         ),
         ColumnDefinition("action", "操作", ColumnType.ACTION, WidthType.FIXED, 80),
-        ColumnDefinition("icon2", "目标图标", ColumnType.ICON, WidthType.FIXED, 40),
+        ColumnDefinition("icon2", "目标图标", ColumnType.ICON, WidthType.FIXED, 140),
         ColumnDefinition("name2", "目标名称", ColumnType.TEXT, WidthType.STRETCH),
         ColumnDefinition(
             "describe2", "目标描述", ColumnType.TEXT, WidthType.STRETCH, weight=1.25
@@ -285,8 +286,8 @@ class SyncTableModel(QAbstractTableModel):
             icon_path = getattr(item, column.field)
             if Path(icon_path).exists():
                 return QPixmap(icon_path).scaled(
-                    32,
-                    32,
+                    128,
+                    128,
                     Qt.AspectRatioMode.KeepAspectRatio,
                     Qt.TransformationMode.SmoothTransformation,
                 )
@@ -477,85 +478,180 @@ class DarkestDungeonTool(mobase.IPluginTool):
     def display(self):
         if self._widget is None:
             self._widget = QWidget()
-            self._widget.setWindowTitle("DD Tool Window")
-            self._widget.resize(1200, 600)  # 设置窗口大小
+            self._widget.setWindowTitle("DD Mod Sync Tool")  # 标题简洁一点
+            self._widget.resize(1200, 700)  # 稍微大一点
 
             from ..tests.experiments.sync_tool_data_test import sample_data
 
             layout = QVBoxLayout()
+            # 设置整体边距，不要紧贴窗口边缘
+            layout.setContentsMargins(20, 20, 20, 20)
+            layout.setSpacing(15)
 
             # 创建自定义表格视图和模型
             self.table = CustomTableView()
             self.model = SyncTableModel(sample_data)
             self.table.setModel(self.model)
 
-            # 设置表头和其他属性
+            # --- 样式美化核心区域 ---
+
+            # 1. 表格与表头样式 (Modern Flat Style)
+            self.table.setShowGrid(False)  # 去除默认网格
+            self.table.setAlternatingRowColors(True)
+            self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+            self.table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
+
+            # 定义现代风格的 QSS
+            modern_style = """
+                /* 表格整体 */
+                QTableView {
+                    background-color: #ffffff;
+                    border: 1px solid #e0e0e0;
+                    border-radius: 8px;
+                    selection-background-color: #f0f7ff; /* 选中行变为极淡的蓝色 */
+                    selection-color: #333333; /* 选中文字颜色 */
+                    font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+                    font-size: 13px;
+                    outline: 0; /* 去除点击时的虚线框 */
+                }
+                
+                /* 每一项 (单元格) */
+                QTableView::item {
+                    padding: 5px;
+                    border-bottom: 1px solid #f0f0f0; /* 只保留极淡的下划线 */
+                }
+                
+                QTableView::item:selected {
+                    background-color: #e3f2fd; /* 选中状态 */
+                    border-bottom: 1px solid #bbdefb;
+                }
+
+                /* 表头 */
+                QHeaderView::section {
+                    background-color: #fafafa;
+                    color: #5f6368;
+                    padding: 8px;
+                    border: none;
+                    border-bottom: 2px solid #eeeeee;
+                    font-weight: bold;
+                    font-size: 12px;
+                    text-transform: uppercase; /* 英文大写，看起来更专业 */
+                }
+                
+                /* 滚动条美化 (可选，防止原生滚动条太丑) */
+                QScrollBar:vertical {
+                    border: none;
+                    background: #f1f1f1;
+                    width: 8px;
+                    margin: 0px;
+                }
+                QScrollBar::handle:vertical {
+                    background: #c1c1c1;
+                    min-height: 20px;
+                    border-radius: 4px;
+                }
+                QScrollBar::handle:vertical:hover {
+                    background: #a8a8a8;
+                }
+            """
+            self.table.setStyleSheet(modern_style)
+
+            # 设置表头行为
             header = self.table.horizontalHeader()
             assert header is not None
             header.setSectionsMovable(True)
             header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-            self.table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
-            self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
-            self.table.setAlternatingRowColors(True)
-            self.table.setStyleSheet("""
-                QTableView {
-                    gridline-color: #e0e0e0;
-                    font-family: Microsoft YaHei, sans-serif;
-                    font-size: 12px;
-                    alternate-background-color: #f0f0f0;
-                }
-                QTableView::item {
-                    padding: 5px;
-                }
-            """)
+            header.setDefaultAlignment(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            )  # 表头左对齐
+            header.setFixedHeight(40)  # 表头高度
+
+            # 设置垂直表头（行号）不可见，更简洁
             vertical_header = self.table.verticalHeader()
             assert vertical_header is not None
-            vertical_header.setDefaultSectionSize(60)
+            vertical_header.setVisible(False)
+            # 增加行高，给内容呼吸空间
+            vertical_header.setDefaultSectionSize(128)
 
             # ===============================================
-            # 关键修改：为每一行的“操作”列添加按钮
+            # 关键修改：按钮容器化
             # ===============================================
-            # 找到 action 列的索引
             action_col_idx = SyncTableModel._ID_TO_INDEX["action"]
 
             for row in range(self.model.rowCount()):
-                btn = QPushButton("同步")
-                # 使用闭包或 partial 绑定当前行的数据
-                # 注意：Python循环闭包问题，需要 default argument binding
-                btn.clicked.connect(lambda checked, r=row: self.on_sync_clicked(r))
+                # 1. 创建一个容器 Widget
+                container_widget = QWidget()
+                container_layout = QHBoxLayout(container_widget)
+                container_layout.setContentsMargins(0, 0, 0, 0)
+                container_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)  # 居中对齐
 
-                # 设置样式
+                # 2. 创建按钮
+                btn = QPushButton("➡️同步➡️")
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)  # 鼠标悬停变手型
+                btn.setFixedSize(60, 28)  # 固定按钮大小，精致一点
+
+                # 3. 按钮样式 (Flat Design)
                 btn.setStyleSheet("""
                     QPushButton {
-                        background-color: #2c3e50; /* 深蓝色调，更符合DD风格 */
-                        color: #ecf0f1;
-                        border: 1px solid #34495e;
-                        border-radius: 15px; /* 圆角矩形更现代 */
+                        background-color: #ffffff;
+                        color: #1976d2; /* 谷歌蓝 */
+                        border: 1px solid #1976d2;
+                        border-radius: 4px;
                         font-weight: bold;
-                        padding: 4px 12px;
+                        font-size: 12px;
                     }
                     QPushButton:hover {
-                        background-color: #3498db; /* 悬浮变亮 */
-                        border-color: #2980b9;
+                        background-color: #1976d2;
+                        color: #ffffff;
                     }
                     QPushButton:pressed {
-                        background-color: #2980b9;
-                        padding-left: 14px; /* 点击时的位移反馈 */
+                        background-color: #1565c0;
+                        color: #ffffff;
                     }
                 """)
 
-                # 将按钮放入单元格
+                # 4. 绑定事件
+                btn.clicked.connect(lambda checked, r=row: self.on_sync_clicked(r))
+
+                # 5. 将按钮放入容器，再放入表格
+                container_layout.addWidget(btn)
                 index = self.model.index(row, action_col_idx)
-                self.table.setIndexWidget(index, btn)
+                self.table.setIndexWidget(index, container_widget)
             # ===============================================
 
-            label = QLabel("Darkest Dungeon MOD同步工具窗口")
-            btn_close = QPushButton("关闭")
-            btn_close.clicked.connect(self._widget.close)
+            # 顶部标题栏美化
+            title_label = QLabel("Darkest Dungeon Mod Sync")
+            title_label.setStyleSheet("""
+                font-size: 20px;
+                font-weight: bold;
+                color: #2c3e50;
+                margin-bottom: 10px;
+            """)
 
-            layout.addWidget(label)
+            # 底部按钮区域
+            btn_layout = QHBoxLayout()
+            btn_layout.addStretch()  # 弹簧，把关闭按钮顶到右边
+
+            btn_close = QPushButton("关闭窗口")
+            btn_close.setFixedSize(100, 36)
+            btn_close.setStyleSheet("""
+                QPushButton {
+                    background-color: #f5f5f5;
+                    color: #333;
+                    border: 1px solid #ddd;
+                    border-radius: 4px;
+                }
+                QPushButton:hover {
+                    background-color: #e0e0e0;
+                }
+            """)
+            btn_close.clicked.connect(self._widget.close)
+            btn_layout.addWidget(btn_close)
+
+            layout.addWidget(title_label)
             layout.addWidget(self.table)
-            layout.addWidget(btn_close)
+            layout.addLayout(btn_layout)  # 底部按钮单独放一个layout
+
             self._widget.setLayout(layout)
 
         self._widget.show()
