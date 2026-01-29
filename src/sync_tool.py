@@ -13,6 +13,7 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QHBoxLayout,
     QHeaderView,
@@ -502,6 +503,62 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
             layout.setContentsMargins(20, 20, 20, 20)
             layout.setSpacing(15)
 
+            # ===============================================
+            # [新增] 设置区域 (Auto Sync & Auto Update)
+            # ===============================================
+            settings_layout = QHBoxLayout()
+            settings_layout.setSpacing(20)  # 两个勾选框之间的间距
+
+            # 1. 创建勾选框
+            self.chk_auto_sync = QCheckBox("开启Mod自动同步 (Auto Sync)")
+            self.chk_auto_update = QCheckBox("开启Mod自动更新 (Auto Update)")
+
+            # 2. 设置样式 (匹配你的 Modern Flat Style)
+            checkbox_style = """
+                QCheckBox {
+                    font-size: 14px;
+                    color: #555;
+                    spacing: 8px;
+                }
+                QCheckBox::indicator {
+                    width: 18px;
+                    height: 18px;
+                    border: 1px solid #ccc;
+                    border-radius: 3px;
+                    background: white;
+                }
+                QCheckBox::indicator:checked {
+                    background-color: #1976d2; /* 与按钮颜色一致 */
+                    border-color: #1976d2;
+                    image: url(:/qt-project.org/styles/commonstyle/images/standardbutton-apply-16.png); /* 这里用内置资源或者你自己画个勾 */
+                }
+                /* 由于Qt内置check图标比较麻烦，这里用纯色示意选中，或者你可以去掉image行 */
+            """
+            self.chk_auto_sync.setStyleSheet(checkbox_style)
+            self.chk_auto_update.setStyleSheet(checkbox_style)
+            self.chk_auto_sync.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.chk_auto_update.setCursor(Qt.CursorShape.PointingHandCursor)
+
+            # 3. 读取 MO2 当前设置并初始化状态
+            # 注意：pluginSetting 返回值可能需要转 bool，视 MO2 版本而定，这里加个 bool() 更安全
+            init_sync = self._organizer.pluginSetting(self.name(), "auto_sync_enabled")
+            init_update = self._organizer.pluginSetting(
+                self.name(), "auto_update_enabled"
+            )
+
+            self.chk_auto_sync.setChecked(bool(init_sync))
+            self.chk_auto_update.setChecked(bool(init_update))
+
+            # 4. 绑定信号 (状态改变 -> 写回设置)
+            self.chk_auto_sync.toggled.connect(self._on_auto_sync_toggled)
+            self.chk_auto_update.toggled.connect(self._on_auto_update_toggled)
+
+            # 5. 添加到布局
+            settings_layout.addWidget(self.chk_auto_sync)
+            settings_layout.addWidget(self.chk_auto_update)
+            settings_layout.addStretch()  # 将勾选框推到左边
+            # ===============================================
+
             # 创建自定义表格视图和模型
             self.table = CustomTableView()
             self.model = SyncTableModel(sample_data)
@@ -663,6 +720,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
             btn_layout.addWidget(btn_close)
 
             layout.addWidget(title_label)
+            layout.addLayout(settings_layout)
             layout.addWidget(self.table)
             layout.addLayout(btn_layout)  # 底部按钮单独放一个layout
 
@@ -671,6 +729,14 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
         self._widget.show()
         self._widget.raise_()
         self._widget.activateWindow()
+
+    def _on_auto_sync_toggled(self, checked: bool):
+        """当自动同步勾选框状态改变时触发"""
+        self._organizer.setPluginSetting(self.name(), "auto_sync_enabled", checked)
+
+    def _on_auto_update_toggled(self, checked: bool):
+        """当自动更新勾选框状态改变时触发"""
+        self._organizer.setPluginSetting(self.name(), "auto_update_enabled", checked)
 
     def on_sync_clicked(self, row_index: int):
         """处理同步按钮点击事件"""
