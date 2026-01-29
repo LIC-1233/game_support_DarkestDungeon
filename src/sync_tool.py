@@ -1,12 +1,23 @@
+import shutil
 from dataclasses import dataclass
+from enum import Enum, auto
 from pathlib import Path
 
 import mobase
-from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt
+from PyQt6.QtCore import (
+    QAbstractTableModel,
+    QModelIndex,
+    Qt,
+    QThread,
+    pyqtSignal,
+)
 from PyQt6.QtGui import QIcon, QPixmap
 from PyQt6.QtWidgets import (
+    QDialog,
     QHeaderView,
     QLabel,
+    QMessageBox,
+    QProgressBar,
     QPushButton,
     QTableView,
     QVBoxLayout,
@@ -14,6 +25,158 @@ from PyQt6.QtWidgets import (
 )
 
 from .config import ASSETS_PATH
+
+
+# ==========================================
+# 后台同步工作线程
+# ==========================================
+class SyncWorker(QThread):
+    # 信号定义
+    progress_total = pyqtSignal(int, int)  # (当前处理的文件夹序号, 文件夹总数)
+    progress_current = pyqtSignal(int, int)  # (当前文件序号, 当前文件夹文件总数)
+    status_msg = pyqtSignal(str)  # 状态栏文字
+    finished_all = pyqtSignal()  # 全部完成
+    error_occurred = pyqtSignal(str)  # 错误信息
+
+    def __init__(self, tasks):
+        """
+        tasks: list of tuple (source_path: Path, dest_path: Path)
+        """
+        super().__init__()
+        self.tasks = tasks
+        self._is_cancelled = False
+
+    def run(self):
+        total_folders = len(self.tasks)
+
+        for i, (src, dst) in enumerate(self.tasks):
+            if self._is_cancelled:
+                break
+
+            self.progress_total.emit(i, total_folders)
+
+            # 1. 检查源路径
+            if not src.exists():
+                self.error_occurred.emit(f"源路径不存在: {src}")
+                continue
+
+            try:
+                # 2. 统计文件总数（用于下方进度条）
+                self.status_msg.emit(f"正在分析: {src.name} ...")
+                all_files = [f for f in src.rglob("*") if f.is_file()]
+                total_files = len(all_files)
+                self.progress_current.emit(0, total_files)
+
+                # 3. 创建目标根目录
+                if not dst.exists():
+                    dst.mkdir(parents=True, exist_ok=True)
+
+                # 4. 开始复制
+                for file_idx, file_path in enumerate(all_files):
+                    if self._is_cancelled:
+                        break
+
+                    # 计算相对路径，以便在目标处保持结构
+                    rel_path = file_path.relative_to(src)
+                    target_file = dst / rel_path
+
+                    self.status_msg.emit(f"正在复制: {rel_path.name}")
+
+                    # 确保目标子文件夹存在
+                    if not target_file.parent.exists():
+                        target_file.parent.mkdir(parents=True, exist_ok=True)
+
+                    # 复制文件 (copy2 保留元数据)
+                    shutil.copy2(file_path, target_file)
+
+                    # 更新文件进度条
+                    self.progress_current.emit(file_idx + 1, total_files)
+
+                    # 稍微sleep一下让UI刷新更丝滑（可选，文件极小时防止太快看不到）
+                    # time.sleep(0.001)
+
+            except Exception as e:
+                self.error_occurred.emit(f"复制出错: {str(e)}")
+                return
+
+        self.progress_total.emit(total_folders, total_folders)
+        self.status_msg.emit("同步完成")
+        self.finished_all.emit()
+
+    def cancel(self):
+        self._is_cancelled = True
+
+
+# ==========================================
+# 同步进度窗口
+# ==========================================
+class SyncProgressDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("同步进度")
+        self.resize(500, 200)
+        self.setModal(True)  # 模态窗口，阻塞父窗口交互
+
+        layout = QVBoxLayout()
+
+        # 总进度（队列进度）
+        self.lbl_total = QLabel("总进度 (文件夹队列):")
+        self.bar_total = QProgressBar()
+        layout.addWidget(self.lbl_total)
+        layout.addWidget(self.bar_total)
+
+        # 当前进度（文件进度）
+        self.lbl_current = QLabel("当前任务:")
+        self.bar_current = QProgressBar()
+        layout.addWidget(self.lbl_current)
+        layout.addWidget(self.bar_current)
+
+        # 状态信息
+        self.lbl_status = QLabel("准备就绪...")
+        self.lbl_status.setStyleSheet("color: #666;")
+        layout.addWidget(self.lbl_status)
+
+        # 取消按钮
+        self.btn_cancel = QPushButton("取消")
+        layout.addWidget(self.btn_cancel)
+
+        self.setLayout(layout)
+
+        # 连接取消信号
+        self.worker = None
+        self.btn_cancel.clicked.connect(self.on_cancel)
+
+    def start_sync(self, tasks):
+        self.worker = SyncWorker(tasks)
+
+        # 连接信号
+        self.worker.progress_total.connect(self.update_total)
+        self.worker.progress_current.connect(self.update_current)
+        self.worker.status_msg.connect(self.lbl_status.setText)
+        self.worker.finished_all.connect(self.accept)  # 完成后关闭窗口
+        self.worker.error_occurred.connect(self.on_error)
+
+        self.worker.start()
+
+    def update_total(self, current, total):
+        self.bar_total.setMaximum(total)
+        self.bar_total.setValue(current)
+        self.lbl_total.setText(f"总进度 ({current}/{total}):")
+
+    def update_current(self, current, total):
+        self.bar_current.setMaximum(total)
+        self.bar_current.setValue(current)
+
+    def on_cancel(self):
+        if self.worker and self.worker.isRunning():
+            self.worker.cancel()
+            self.lbl_status.setText("正在取消...")
+            self.worker.wait()
+        self.reject()
+
+    def on_error(self, msg):
+        QMessageBox.critical(self, "错误", msg)
+        self.reject()
 
 
 @dataclass
@@ -29,105 +192,65 @@ class A:
     path2: Path
 
 
+class ColumnType(Enum):
+    TEXT = auto()  # 普通文本/ID
+    PATH = auto()  # 路径对象
+    ICON = auto()  # 图标显示
+    ACTION = auto()  # 操作按钮（数据层返回空）
+
+
+class WidthType(Enum):
+    FIXED = auto()  # 固定宽度
+    STRETCH = auto()  # 拉伸宽度
+
+
+@dataclass
+class ColumnDefinition:
+    field: str
+    header: str
+    col_type: ColumnType
+    width_type: WidthType = WidthType.STRETCH  # "fixed" or "stretch"
+    default_width: int = 100
+    min_width: int = 60
+    weight: float = 1.0
+
+
 class SyncTableModel(QAbstractTableModel):
     # 定义字段映射和表头标签，包括宽度设置
-    COLUMN_MAPPING = {
-        "id": {
-            "field": "id",
-            "header": "ID",
-            "width_type": "fixed",
-            "default_width": 60,
-            "min_width": 40,
-        },
-        "icon1": {
-            "field": "icon1",
-            "header": "源图标",
-            "width_type": "fixed",
-            "default_width": 80,
-            "min_width": 60,
-        },
-        "name1": {
-            "field": "name1",
-            "header": "源名称",
-            "width_type": "stretch",
-            "default_width": 120,
-            "min_width": 80,
-            "weight": 1.0,
-        },
-        "describe1": {
-            "field": "describe1",
-            "header": "源描述",
-            "width_type": "stretch",
-            "default_width": 150,
-            "min_width": 100,
-            "weight": 1.25,
-        },
-        "path1": {
-            "field": "path1",
-            "header": "源路径",
-            "width_type": "stretch",
-            "default_width": 200,
-            "min_width": 120,
-            "weight": 1.67,
-        },
-        "icon2": {
-            "field": "icon2",
-            "header": "目标图标",
-            "width_type": "fixed",
-            "default_width": 80,
-            "min_width": 60,
-        },
-        "name2": {
-            "field": "name2",
-            "header": "目标名称",
-            "width_type": "stretch",
-            "default_width": 120,
-            "min_width": 80,
-            "weight": 1.0,
-        },
-        "describe2": {
-            "field": "describe2",
-            "header": "目标描述",
-            "width_type": "stretch",
-            "default_width": 150,
-            "min_width": 100,
-            "weight": 1.25,
-        },
-        "path2": {
-            "field": "path2",
-            "header": "目标路径",
-            "width_type": "stretch",
-            "default_width": 200,
-            "min_width": 120,
-            "weight": 1.67,
-        },
-    }
-
-    # 定义显示的列顺序
-    DISPLAY_COLUMNS = [
-        "id",
-        "icon1",
-        "name1",
-        "describe1",
-        "path1",
-        "icon2",
-        "name2",
-        "describe2",
-        "path2",
+    COLUMNS = [
+        ColumnDefinition("id", "ID", ColumnType.TEXT, WidthType.STRETCH, weight=0.8),
+        ColumnDefinition("icon1", "源图标", ColumnType.ICON, WidthType.FIXED, 40),
+        ColumnDefinition("name1", "源名称", ColumnType.TEXT, WidthType.STRETCH),
+        ColumnDefinition(
+            "describe1", "源描述", ColumnType.TEXT, WidthType.STRETCH, weight=1.25
+        ),
+        ColumnDefinition(
+            "path1", "源路径", ColumnType.PATH, WidthType.STRETCH, weight=1.67
+        ),
+        ColumnDefinition("action", "操作", ColumnType.ACTION, WidthType.FIXED, 80),
+        ColumnDefinition("icon2", "目标图标", ColumnType.ICON, WidthType.FIXED, 40),
+        ColumnDefinition("name2", "目标名称", ColumnType.TEXT, WidthType.STRETCH),
+        ColumnDefinition(
+            "describe2", "目标描述", ColumnType.TEXT, WidthType.STRETCH, weight=1.25
+        ),
+        ColumnDefinition(
+            "path2", "目标路径", ColumnType.PATH, WidthType.STRETCH, weight=1.67
+        ),
     ]
+    _ID_TO_CONFIG = {c.field: c for c in COLUMNS}
+    _INDEX_TO_ID = {i: c.field for i, c in enumerate(COLUMNS)}
+    _ID_TO_INDEX = {c.field: i for i, c in enumerate(COLUMNS)}
 
-    def __init__(self, data, parent=None):
+    def __init__(self, data: list[A], parent=None):
         super().__init__(parent)
         self._data = data
-        self._headers = [
-            self.COLUMN_MAPPING[col]["header"] for col in self.DISPLAY_COLUMNS
-        ]
+        self._headers = [col.header for col in self.COLUMNS]
 
     def rowCount(self, parent=QModelIndex()):
         return len(self._data)
 
     def columnCount(self, parent=QModelIndex()):
-        return len(self.DISPLAY_COLUMNS)
+        return len(self.COLUMNS)
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
@@ -137,44 +260,38 @@ class SyncTableModel(QAbstractTableModel):
         item = self._data[row]
 
         # 获取对应列的字段名
-        field_key = self.DISPLAY_COLUMNS[col]
-        field_name = self.COLUMN_MAPPING[field_key]["field"]
+        column = self.COLUMNS[col]
 
         if role == Qt.ItemDataRole.UserRole:
-            # 返回整个数据项用于外部使用
             return item
-        elif role == Qt.ItemDataRole.DisplayRole:
+
+        # 特殊处理 Action 列
+        if column.col_type == ColumnType.ACTION:
+            return None  # 按钮通过 setIndexWidget 添加，此处不需要返回数据
+
+        if role == Qt.ItemDataRole.DisplayRole:
             # 对于文本显示，返回对应的字段值
-            value = getattr(item, field_name)
+            value = getattr(item, column.field)
             # 如果是路径对象，转换为字符串
-            if isinstance(value, Path):
+            if column.col_type == ColumnType.ICON:
+                return ""
+            else:
                 return str(value)
-            # 如果是路径字符串，也可以截取文件名
-            elif field_name.endswith("1") or field_name.endswith("2"):
-                if isinstance(value, str) and field_name.startswith("icon"):
-                    return ""  # 图标列不需要文字显示，因为会显示图标
-                elif isinstance(value, str):
-                    return value
-            return str(value)
-        elif role == Qt.ItemDataRole.DecorationRole and "icon" in field_name:
+        elif (
+            role == Qt.ItemDataRole.DecorationRole
+            and column.col_type == ColumnType.ICON
+        ):
             # 对于图标列，返回图标
-            icon_path = getattr(item, field_name)
-            if isinstance(icon_path, str):
-                pixmap = QPixmap(icon_path).scaled(
+            icon_path = getattr(item, column.field)
+            if Path(icon_path).exists():
+                return QPixmap(icon_path).scaled(
                     32,
                     32,
                     Qt.AspectRatioMode.KeepAspectRatio,
                     Qt.TransformationMode.SmoothTransformation,
                 )
             else:
-                pixmap = icon_path.scaled(
-                    32,
-                    32,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-            return pixmap
-
+                return None  # 防止路径无效报错
         return None
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
@@ -210,28 +327,28 @@ class CustomTableView(QTableView):
     def init_weights(self):
         """从模型配置中初始化原始权重"""
         total_w = 0
-        for col_key in SyncTableModel.DISPLAY_COLUMNS:
-            info = SyncTableModel.COLUMN_MAPPING[col_key]
-            if info["width_type"] == "stretch":
-                total_w += info.get("weight", 1.0)
+        for column in SyncTableModel.COLUMNS:
+            if column.width_type == WidthType.STRETCH:
+                total_w += column.weight
 
-        for i, col_key in enumerate(SyncTableModel.DISPLAY_COLUMNS):
-            info = SyncTableModel.COLUMN_MAPPING[col_key]
-            if info["width_type"] == "stretch":
-                self.current_weights[i] = info.get("weight", 1.0) / total_w
+        for i, column in enumerate(SyncTableModel.COLUMNS):
+            if column.width_type == WidthType.STRETCH:
+                if total_w > 0:
+                    self.current_weights[i] = column.weight / total_w
+                else:
+                    self.current_weights[i] = 0
 
-    def on_section_resized(self, index, old_size, new_size):
+    def on_section_resized(self, index: int, old_size, new_size):
         """核心逻辑：用户拖动时，邻近列补偿，并更新权重"""
-        if self._lock_resize or not self.model():
+        model = self.model()
+        if self._lock_resize or not model:
             return
 
-        col_key = SyncTableModel.DISPLAY_COLUMNS[index]
-        if SyncTableModel.COLUMN_MAPPING[col_key]["width_type"] == "fixed":
+        column = SyncTableModel.COLUMNS[index]
+        if column.width_type == WidthType.FIXED:
             # 如果是固定列，不允许用户改变宽度（强行回弹）
             self._lock_resize = True
-            self.setColumnWidth(
-                index, SyncTableModel.COLUMN_MAPPING[col_key]["default_width"]
-            )
+            self.setColumnWidth(index, column.default_width)
             self._lock_resize = False
             return
 
@@ -240,22 +357,15 @@ class CustomTableView(QTableView):
 
         # 寻找右侧第一个 stretch 列进行补偿
         target_idx = -1
-        for i in range(index + 1, self.model().columnCount()):
-            if (
-                SyncTableModel.COLUMN_MAPPING[SyncTableModel.DISPLAY_COLUMNS[i]][
-                    "width_type"
-                ]
-                == "stretch"
-            ):
+        for i in range(index + 1, model.columnCount()):
+            if SyncTableModel.COLUMNS[i].width_type == WidthType.STRETCH:
                 target_idx = i
                 break
 
         if target_idx != -1:
             self._lock_resize = True
             target_new_w = self.columnWidth(target_idx) - delta
-            min_w = SyncTableModel.COLUMN_MAPPING[
-                SyncTableModel.DISPLAY_COLUMNS[target_idx]
-            ]["min_width"]
+            min_w = SyncTableModel.COLUMNS[target_idx].min_width
 
             if target_new_w > min_w:
                 self.setColumnWidth(target_idx, target_new_w)
@@ -273,8 +383,8 @@ class CustomTableView(QTableView):
         """根据当前像素占比，反推权重"""
         stretch_indices = [
             i
-            for i, k in enumerate(SyncTableModel.DISPLAY_COLUMNS)
-            if SyncTableModel.COLUMN_MAPPING[k]["width_type"] == "stretch"
+            for i in range(len(SyncTableModel.COLUMNS))
+            if SyncTableModel.COLUMNS[i].width_type == WidthType.STRETCH
         ]
         total_stretch_px = sum(self.columnWidth(i) for i in stretch_indices)
 
@@ -288,20 +398,20 @@ class CustomTableView(QTableView):
         self.apply_stretch_layout()
 
     def apply_stretch_layout(self):
-        if not self.model() or not self.current_weights:
+        viewport = self.viewport()
+        if not self.model() or not self.current_weights or not viewport:
             return
 
         self._lock_resize = True
-        total_width = self.viewport().width()
+        total_width = viewport.width()
 
         # 计算固定列占用的空间
         fixed_sum = 0
-        stretch_indices = []
-        for i, col_key in enumerate(SyncTableModel.DISPLAY_COLUMNS):
-            info = SyncTableModel.COLUMN_MAPPING[col_key]
-            if info["width_type"] == "fixed":
-                self.setColumnWidth(i, info["default_width"])
-                fixed_sum += info["default_width"]
+        stretch_indices: list[int] = []
+        for i, info in enumerate(SyncTableModel.COLUMNS):
+            if info.width_type == WidthType.FIXED:
+                self.setColumnWidth(i, info.default_width)
+                fixed_sum += info.default_width
             else:
                 stretch_indices.append(i)
 
@@ -311,9 +421,7 @@ class CustomTableView(QTableView):
             used_w = 0
             for i in stretch_indices[:-1]:  # 最后一列前
                 w = int(available_w * self.current_weights[i])
-                min_w = SyncTableModel.COLUMN_MAPPING[
-                    SyncTableModel.DISPLAY_COLUMNS[i]
-                ]["min_width"]
+                min_w = SyncTableModel.COLUMNS[i].min_width
                 final_w = max(w, min_w)
                 self.setColumnWidth(i, final_w)
                 used_w += final_w
@@ -345,7 +453,11 @@ class DarkestDungeonTool(mobase.IPluginTool):
         return "A Mod Sync tool for Darkest Dungeon"
 
     def icon(self):
-        return QIcon(str((ASSETS_PATH / "sync_tool_icon.png").absolute()))
+        # 简单防御，防止icon文件不存在导致崩溃
+        icon_p = ASSETS_PATH / "sync_tool_icon.png"
+        if icon_p.exists():
+            return QIcon(str(icon_p.absolute()))
+        return QIcon()
 
     def version(self):
         return mobase.VersionInfo(1, 0, 0, 0)
@@ -368,38 +480,7 @@ class DarkestDungeonTool(mobase.IPluginTool):
             self._widget.setWindowTitle("DD Tool Window")
             self._widget.resize(1200, 600)  # 设置窗口大小
 
-            sample_data = [
-                A(
-                    "1",
-                    "E:/Games/MO2_2.5.3b_地牢_新/plugins/game_support_DarkestDungeon/assets/currency.blueprint.icon.png",
-                    "名称1-A",
-                    "描述1-A",
-                    Path(
-                        "E:/Games/MO2_2.5.3b_地牢_新/plugins/game_support_DarkestDungeon/assets/currency.blueprint.icon.png"
-                    ),
-                    "E:/Games/MO2_2.5.3b_地牢_新/plugins/game_support_DarkestDungeon/assets/currency.bust.icon.png",
-                    "名称2-A",
-                    "描述2-A",
-                    Path(
-                        "E:/Games/MO2_2.5.3b_地牢_新/plugins/game_support_DarkestDungeon/assets/currency.bust.icon.png"
-                    ),
-                ),
-                A(
-                    "12973569",
-                    "E:/Games/MO2_2.5.3b_地牢_新/plugins/game_support_DarkestDungeon/assets/currency.crest.icon.png",
-                    "名称1-B",
-                    "描述1-B很长很长可能需要换行",
-                    Path(
-                        "E:/Games/MO2_2.5.3b_地牢_新/plugins/game_support_DarkestDungeon/assets/currency.crest.icon.png"
-                    ),
-                    "E:/Games/MO2_2.5.3b_地牢_新/plugins/game_support_DarkestDungeon/assets/currency.deed.icon.png",
-                    "名称2-B",
-                    "描述2-B",
-                    Path(
-                        "E:/Games/MO2_2.5.3b_地牢_新/plugins/game_support_DarkestDungeon/assets/currency.deed.icon.png"
-                    ),
-                ),
-            ]
+            from ..tests.experiments.sync_tool_data_test import sample_data
 
             layout = QVBoxLayout()
 
@@ -411,10 +492,8 @@ class DarkestDungeonTool(mobase.IPluginTool):
             # 设置表头和其他属性
             header = self.table.horizontalHeader()
             assert header is not None
-            header.setSectionsMovable(True)  # 允许拖动列标题来移动列
-            header.setSectionResizeMode(
-                QHeaderView.ResizeMode.Interactive
-            )  # 交互式调整列宽
+            header.setSectionsMovable(True)
+            header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
             self.table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
             self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
             self.table.setAlternatingRowColors(True)
@@ -426,12 +505,49 @@ class DarkestDungeonTool(mobase.IPluginTool):
                     alternate-background-color: #f0f0f0;
                 }
                 QTableView::item {
-                    padding: 10px;
-                    margin: 2px;
+                    padding: 5px;
                 }
             """)
-            # 设置行高以适应内容
-            self.table.verticalHeader().setDefaultSectionSize(60)
+            vertical_header = self.table.verticalHeader()
+            assert vertical_header is not None
+            vertical_header.setDefaultSectionSize(60)
+
+            # ===============================================
+            # 关键修改：为每一行的“操作”列添加按钮
+            # ===============================================
+            # 找到 action 列的索引
+            action_col_idx = SyncTableModel._ID_TO_INDEX["action"]
+
+            for row in range(self.model.rowCount()):
+                btn = QPushButton("同步")
+                # 使用闭包或 partial 绑定当前行的数据
+                # 注意：Python循环闭包问题，需要 default argument binding
+                btn.clicked.connect(lambda checked, r=row: self.on_sync_clicked(r))
+
+                # 设置样式
+                btn.setStyleSheet("""
+                    QPushButton {
+                        background-color: #2c3e50; /* 深蓝色调，更符合DD风格 */
+                        color: #ecf0f1;
+                        border: 1px solid #34495e;
+                        border-radius: 15px; /* 圆角矩形更现代 */
+                        font-weight: bold;
+                        padding: 4px 12px;
+                    }
+                    QPushButton:hover {
+                        background-color: #3498db; /* 悬浮变亮 */
+                        border-color: #2980b9;
+                    }
+                    QPushButton:pressed {
+                        background-color: #2980b9;
+                        padding-left: 14px; /* 点击时的位移反馈 */
+                    }
+                """)
+
+                # 将按钮放入单元格
+                index = self.model.index(row, action_col_idx)
+                self.table.setIndexWidget(index, btn)
+            # ===============================================
 
             label = QLabel("Darkest Dungeon MOD同步工具窗口")
             btn_close = QPushButton("关闭")
@@ -445,3 +561,20 @@ class DarkestDungeonTool(mobase.IPluginTool):
         self._widget.show()
         self._widget.raise_()
         self._widget.activateWindow()
+
+    def on_sync_clicked(self, row_index):
+        """处理同步按钮点击事件"""
+        # 从模型获取数据对象
+        item = self.model._data[row_index]
+        source_path = item.path1
+        target_path = item.path2
+
+        # 构造任务列表 [(src, dst)]
+        # 虽然这里只点了一个按钮，但为了兼容未来可能的多选批量同步，
+        # 我们按照列表格式传递给弹窗
+        tasks = [(source_path, target_path)]
+
+        # 创建并显示进度弹窗
+        dlg = SyncProgressDialog(self._widget)
+        dlg.start_sync(tasks)
+        dlg.exec()
