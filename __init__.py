@@ -9,7 +9,7 @@ from pathlib import Path
 import mobase
 
 from .src.game import DarkestDungeonGame
-from .src.sync_tool import DarkestDungeonTool
+from .src.sync_tool import DarkestDungeonModSyncTool
 from .src.utils.logger import set_debug_level
 
 # 读取并持久化配置文件
@@ -30,5 +30,8 @@ def createPlugins():
     debug_enabled = CONFIG.get("debug", {}).get("debug", "false").lower() == "true"
     set_debug_level(debug_enabled)
 
-    game_plugins: list[mobase.IPlugin] = [DarkestDungeonGame(), DarkestDungeonTool()]
+    game_plugins: list[mobase.IPlugin] = [
+        DarkestDungeonGame(),
+        DarkestDungeonModSyncTool(),
+    ]
     return game_plugins

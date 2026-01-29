@@ -181,7 +181,7 @@ class SyncProgressDialog(QDialog):
 
 
 @dataclass
-class A:
+class ModSyncStatus:
     id: str
     icon1: str | Path
     name1: str
@@ -242,7 +242,7 @@ class SyncTableModel(QAbstractTableModel):
     _INDEX_TO_ID = {i: c.field for i, c in enumerate(COLUMNS)}
     _ID_TO_INDEX = {c.field: i for i, c in enumerate(COLUMNS)}
 
-    def __init__(self, data: list[A], parent=None):
+    def __init__(self, data: list[ModSyncStatus], parent=None):
         super().__init__(parent)
         self._data = data
         self._headers = [col.header for col in self.COLUMNS]
@@ -435,7 +435,7 @@ class CustomTableView(QTableView):
         self._lock_resize = False
 
 
-class DarkestDungeonTool(mobase.IPluginTool):
+class DarkestDungeonModSyncTool(mobase.IPluginTool):
     def __init__(self):
         super().__init__()
         self._widget = None
