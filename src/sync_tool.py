@@ -39,7 +39,7 @@ class SyncWorker(QThread):
     finished_all = pyqtSignal()  # 全部完成
     error_occurred = pyqtSignal(str)  # 错误信息
 
-    def __init__(self, tasks):
+    def __init__(self, tasks: list[tuple[Path, Path]]):
         """
         tasks: list of tuple (source_path: Path, dest_path: Path)
         """
@@ -79,7 +79,14 @@ class SyncWorker(QThread):
 
                     # 计算相对路径，以便在目标处保持结构
                     rel_path = file_path.relative_to(src)
-                    target_file = dst / rel_path
+                    if (
+                        rel_path == Path("modfiles.txt")
+                        or rel_path == Path("preview_icon.png")
+                        or rel_path == Path("project.xml")
+                    ):
+                        target_file = dst / f"{rel_path.name}.mohidden"
+                    else:
+                        target_file = dst / rel_path
 
                     self.status_msg.emit(f"正在复制: {rel_path.name}")
 
@@ -467,7 +474,14 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
         return True
 
     def settings(self):
-        return []
+        return [
+            mobase.PluginSetting(
+                "auto_sync_enabled", "Enable mod auto synchronization feature", False
+            ),
+            mobase.PluginSetting(
+                "auto_update_enabled", "Enable mod auto update feature", False
+            ),
+        ]
 
     def displayName(self):
         return "DD Mod Sync Tool"
@@ -658,7 +672,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
         self._widget.raise_()
         self._widget.activateWindow()
 
-    def on_sync_clicked(self, row_index):
+    def on_sync_clicked(self, row_index: int):
         """处理同步按钮点击事件"""
         # 从模型获取数据对象
         item = self.model._data[row_index]

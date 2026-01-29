@@ -60,7 +60,8 @@ class DarkestDungeonGameBasic(mobase.IPluginGame):
         return self.name() == self._organizer.managedGame().name()
 
     def settings(self) -> list[mobase.PluginSetting]:
-        return []
+        # 目前还不使用这个
+        return [mobase.PluginSetting("enable_logging", "Enable detailed logging", True)]
 
     def gameName(self) -> str:
         return self.GameName
