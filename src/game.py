@@ -8,7 +8,6 @@ from pathlib import Path
 
 import mobase
 import psutil
-import vdf
 from charset_normalizer import from_path
 
 from .config import (
@@ -24,7 +23,6 @@ from .mod_data_content import DarkestDungeonModDataContent
 from .save import DarkestDungeonSaveGameInfo
 from .utils.json_merger import JsonMerger
 from .utils.logger import logger
-from .utils.steam_utils import find_workshop_acf
 from .utils.trinket_rarity_merger import trinket_rarity_merge
 
 
@@ -72,6 +70,7 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
                 "启动参数缺少 skipvalidation 参数！\nMissing skipvalidation parameter in launch parameters!"
             )
         return True
+
     def mappings(self) -> list[mobase.Mapping]:
         mapper = Mapper(self)
         return mapper.mapping()

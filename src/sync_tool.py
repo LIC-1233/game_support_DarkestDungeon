@@ -1,4 +1,5 @@
 import shutil
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
@@ -27,6 +28,9 @@ from PyQt6.QtWidgets import (
 )
 
 from .config import ASSETS_PATH
+from .game_basic import DarkestDungeonGameBasic
+from .utils.logger import logger
+from .utils.steam_utils import find_workshop_data, find_workshop_path
 
 
 # ==========================================
@@ -188,17 +192,36 @@ class SyncProgressDialog(QDialog):
         self.reject()
 
 
+class SyncStatus(Enum):
+    SYNCABLE = auto()  # 没有对应mod，需要同步
+    UPDATEABLE = auto()  # 有对应mod，需要更新
+    SYNCED = auto()  # 有对应mod，已同步，无更新
+    SYNCFAILED = auto()  # 同步失败
+
+
 @dataclass
-class ModSyncStatus:
+class ModSyncInfo:
     id: str
-    icon1: str | Path
-    name1: str
-    describe1: str
-    path1: Path
-    icon2: str | Path
-    name2: str
-    describe2: str
-    path2: Path
+    icon1: str | Path | None = None
+    name1: str | None = ""
+    describe1: str | None = ""
+    path1: Path | str | None = ""
+    timeupdated1: str | None = None
+    icon2: str | Path | None = ""
+    name2: str | None = ""
+    describe2: str | None = ""
+    path2: Path | str | None = ""
+    timeupdated2: str | None = None
+    isworkshop: bool = False
+    status: SyncStatus = SyncStatus.SYNCED
+
+    def update(self, **kwargs):
+        for key, value in kwargs.items():
+            if hasattr(self, key):
+                setattr(self, key, value)
+            else:
+                # 可选：如果传入了不存在的属性，可以抛出异常或忽略
+                raise AttributeError(f"ModSyncInfo 没有属性: {key}")
 
 
 class ColumnType(Enum):
@@ -250,7 +273,7 @@ class SyncTableModel(QAbstractTableModel):
     _INDEX_TO_ID = {i: c.field for i, c in enumerate(COLUMNS)}
     _ID_TO_INDEX = {c.field: i for i, c in enumerate(COLUMNS)}
 
-    def __init__(self, data: list[ModSyncStatus], parent=None):
+    def __init__(self, data: list[ModSyncInfo], parent=None):
         super().__init__(parent)
         self._data = data
         self._headers = [col.header for col in self.COLUMNS]
@@ -292,8 +315,8 @@ class SyncTableModel(QAbstractTableModel):
         ):
             # 对于图标列，返回图标
             icon_path = getattr(item, column.field)
-            if Path(icon_path).exists():
-                return QPixmap(icon_path).scaled(
+            if icon_path and Path(icon_path).exists():
+                return QPixmap(str(icon_path)).scaled(
                     128,
                     128,
                     Qt.AspectRatioMode.KeepAspectRatio,
@@ -496,7 +519,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
             self._widget.setWindowTitle("DD Mod Sync Tool")  # 标题简洁一点
             self._widget.resize(1200, 700)  # 稍微大一点
 
-            from ..tests.experiments.sync_tool_data_test import sample_data
+            data = self.init_data()
 
             layout = QVBoxLayout()
             # 设置整体边距，不要紧贴窗口边缘
@@ -561,7 +584,8 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
 
             # 创建自定义表格视图和模型
             self.table = CustomTableView()
-            self.model = SyncTableModel(sample_data)
+            self.model = SyncTableModel(data)
+            logger.debug(data)
             self.table.setModel(self.model)
 
             # --- 样式美化核心区域 ---
@@ -633,7 +657,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
             header.setSectionsMovable(True)
             header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
             header.setDefaultAlignment(
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+                Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
             )  # 表头左对齐
             header.setFixedHeight(40)  # 表头高度
 
@@ -754,3 +778,97 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
         dlg = SyncProgressDialog(self._widget)
         dlg.start_sync(tasks)
         dlg.exec()
+
+    def get_mod_description(self, xml_path: Path | str):
+        mod_describe = "无描述"
+        xml_path = Path(xml_path)
+        if xml_path.exists():
+            root = ET.parse(xml_path)
+            describe = root.find("ItemDescription")
+            if describe is not None:
+                mod_describe = describe.text
+        return mod_describe
+
+    def get_mod_name(self, xml_path: Path | str):
+        mod_describe = "无描述"
+        xml_path = Path(xml_path)
+        if xml_path.exists():
+            root = ET.parse(xml_path)
+            describe = root.find("Title")
+            if describe is not None:
+                mod_describe = describe.text
+        return mod_describe
+
+    def get_mo_mods(
+        self, mod_status_map: dict[str, ModSyncInfo]
+    ) -> dict[str, ModSyncInfo]:
+        mod_list = self._organizer.modList()
+        for mod_name in mod_list.allMods():
+            if mod_name == "Overwrite":
+                continue
+            mod = mod_list.getMod(mod_name)
+            mod_path = Path(mod.absolutePath())
+            mod_icon_path = mod_path / "preview_icon.png.mohidden"
+            mod_xml_path = mod_path / "project.xml.mohidden"
+
+            mod_id = str(mod.pluginSetting(self.name(), "id"))
+            mod_timeupdated = str(mod.pluginSetting(self.name(), "timeupdated"))
+            mod_describe = self.get_mod_description(mod_xml_path)
+            mod_icon = None
+            if mod_icon_path.exists():
+                mod_icon = mod_icon_path
+
+            if mod_id in mod_status_map:
+                mod_status_map[mod_id].update(
+                    icon2=mod_icon,
+                    name2=mod_name,
+                    describe2=mod_describe,
+                    path2=mod_path,
+                    timeupdated2=mod_timeupdated,
+                )
+            else:
+                status = ModSyncInfo(
+                    id=mod_id,
+                    icon2=mod_icon,
+                    name2=mod_name,
+                    describe2=mod_describe,
+                    path2=mod_path,
+                    timeupdated2=mod_timeupdated,
+                )
+                mod_status_map[mod_id] = status
+        logger.debug(f"get {len(mod_status_map)} local mods")
+        return mod_status_map
+
+    def get_workshop_mods(
+        self, mod_status_map: dict[str, ModSyncInfo]
+    ) -> dict[str, ModSyncInfo]:
+        workshop_rawdata = find_workshop_data(DarkestDungeonGameBasic.GameSteamId)
+        workshop_path = find_workshop_path().get(DarkestDungeonGameBasic.GameSteamId)
+        if not workshop_rawdata or not workshop_path:
+            return mod_status_map
+        workshop_data: dict[str, dict[str, str]] = workshop_rawdata["AppWorkshop"][
+            "WorkshopItemsInstalled"
+        ]
+        for workshop_id, workshop_item in workshop_data.items():
+            if workshop_id in mod_status_map:
+                status = mod_status_map[workshop_id]
+            else:
+                status = ModSyncInfo(workshop_id)
+                mod_status_map[workshop_id] = status
+                status.isworkshop = True
+            workshop_mod_path = workshop_path / workshop_id
+            workshop_mod_path_icon = workshop_mod_path / "preview_icon.png"
+            workshop_mod_path_xml = workshop_mod_path / "project.xml"
+            status.timeupdated1 = workshop_item["timeupdated"]
+            status.path1 = workshop_mod_path
+            if workshop_mod_path_icon.exists():
+                status.icon1 = workshop_mod_path_icon
+            if workshop_mod_path_xml.exists():
+                status.describe1 = self.get_mod_description(workshop_mod_path_xml)
+                status.name1 = self.get_mod_name(workshop_mod_path_xml)
+        return mod_status_map
+
+    def init_data(self):
+        mod_status_map: dict[str, ModSyncInfo] = self.get_mo_mods({})
+        mod_status_map = self.get_workshop_mods(mod_status_map)
+        return [i for i in mod_status_map.values()]
