@@ -1,6 +1,7 @@
 import os
 import re
 import shutil
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -14,7 +15,7 @@ from PyQt6.QtCore import (
     QThread,
     pyqtSignal,
 )
-from PyQt6.QtGui import QIcon, QPixmap
+from PyQt6.QtGui import QColor, QIcon, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -225,13 +226,23 @@ class ModSyncInfo:
     timeupdated2: int | None = None
     isworkshop: bool = False
     status: SyncStatus = SyncStatus.SYNCED
+    _cached_pixmap1: QPixmap | None = None  # 缓存源图标
+    _cached_pixmap2: QPixmap | None = None  # 缓存目标图标
+    _cached_pixmap2_gray: QPixmap | None = None  # 缓存目标图标（置灰状态）
 
     def update(self, **kwargs):
         for key, value in kwargs.items():
             if hasattr(self, key):
                 setattr(self, key, value)
+                # 如果路径改变了，清空缓存以便重新加载
+                if key in ["icon1", "icon2", "status"]:
+                    if key == "icon1":
+                        self._cached_pixmap1 = None
+                    if key == "icon2":
+                        self._cached_pixmap2 = None
+                    if key == "status":
+                        self._cached_pixmap2_gray = None
             else:
-                # 可选：如果传入了不存在的属性，可以抛出异常或忽略
                 raise AttributeError(f"ModSyncInfo 没有属性: {key}")
 
 
@@ -270,7 +281,7 @@ class SyncTableModel(QAbstractTableModel):
         ColumnDefinition(
             "path1", "源路径", ColumnType.PATH, WidthType.STRETCH, weight=1.67
         ),
-        ColumnDefinition("action", "操作", ColumnType.ACTION, WidthType.FIXED, 80),
+        ColumnDefinition("action", "操作", ColumnType.ACTION, WidthType.FIXED, 95),
         ColumnDefinition("icon2", "目标图标", ColumnType.ICON, WidthType.FIXED, 140),
         ColumnDefinition("name2", "目标名称", ColumnType.TEXT, WidthType.STRETCH),
         ColumnDefinition(
@@ -301,9 +312,8 @@ class SyncTableModel(QAbstractTableModel):
 
         row, col = index.row(), index.column()
         item = self._data[row]
-
-        # 获取对应列的字段名
         column = self.COLUMNS[col]
+        is_target_side = "2" in column.field  # 判断是否属于目标列 (MO2 侧)
 
         if role == Qt.ItemDataRole.UserRole:
             return item
@@ -312,32 +322,94 @@ class SyncTableModel(QAbstractTableModel):
         if column.col_type == ColumnType.ACTION:
             return None  # 按钮通过 setIndexWidget 添加，此处不需要返回数据
 
+        # --- 1. 处理字体颜色 (ForegroundRole) ---
+        if role == Qt.ItemDataRole.ForegroundRole and is_target_side:
+            if item.status == SyncStatus.SYNCABLE:
+                return QColor(128, 128, 128)  # 灰色
+            elif item.status == SyncStatus.UPDATEABLE:
+                return QColor(46, 204, 113)  # 绿色 (Modern Emerald)
+            return None
+
+        # --- 2. 处理文字/显示内容 ---
         if role == Qt.ItemDataRole.DisplayRole:
-            # 对于文本显示，返回对应的字段值
-            value = getattr(item, column.field)
-            # 如果是路径对象，转换为字符串
             if column.col_type == ColumnType.ICON:
                 return ""
-            elif value is None:
+            value = getattr(item, column.field)
+            if value is None:
+                # 如果是同步状态，目标侧显示占位符
+                if is_target_side and item.status == SyncStatus.SYNCABLE:
+                    return "(等待同步...)"
                 return ""
-            else:
-                return str(value)
+            return str(value)
+
+        # --- 3. 处理图标 (优化核心) ---
         elif (
             role == Qt.ItemDataRole.DecorationRole
             and column.col_type == ColumnType.ICON
         ):
-            # 对于图标列，返回图标
-            icon_path = getattr(item, column.field)
-            if icon_path and Path(icon_path).exists():
-                return QPixmap(str(icon_path)).scaled(
-                    128,
-                    128,
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
+            # 目标列 (右侧)
+            if is_target_side:
+                if item._cached_pixmap2:
+                    return item._cached_pixmap2
+
+                # 缓存未命中，开始加载
+                icon_path = item.icon2
+                # 如果是 Syncable 状态且没有 icon2 (通常也没有)，使用 icon1 作为灰度基底
+                if item.status == SyncStatus.SYNCABLE and not icon_path:
+                    icon_path = item.icon1
+
+                pixmap = self._load_and_scale_icon(icon_path)
+
+                # 如果需要置灰
+                if item.status == SyncStatus.SYNCABLE:
+                    pixmap = self._make_pixmap_grayscale(pixmap)
+
+                item._cached_pixmap2 = pixmap
+                return pixmap
+
+            # 源列 (左侧)
             else:
-                return None  # 防止路径无效报错
+                if item._cached_pixmap1:
+                    return item._cached_pixmap1
+
+                pixmap = self._load_and_scale_icon(item.icon1)
+                item._cached_pixmap1 = pixmap
+                return pixmap
+
         return None
+
+    def _load_and_scale_icon(self, path: Path | str | None) -> QPixmap:
+        """从磁盘加载并缩放，如果失败返回空 Pixmap"""
+        if not path:
+            return QPixmap()
+
+        path_obj = Path(path)
+        if not path_obj.exists():
+            return QPixmap()
+
+        pixmap = QPixmap(str(path_obj))
+        if pixmap.isNull():
+            return QPixmap()
+
+        # 统一缩放到 128x128
+        return pixmap.scaled(
+            128,
+            128,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+
+    def _make_pixmap_grayscale(self, pixmap: QPixmap) -> QPixmap:
+        """
+        使用 Qt 原生方法进行灰度转换 (比 Python 循环快 100 倍以上)
+        """
+        if pixmap.isNull():
+            return pixmap
+
+        image = pixmap.toImage()
+        # 使用 Qt 内置的灰度转换格式
+        grayscale_image = image.convertToFormat(QImage.Format.Format_Grayscale8)
+        return QPixmap.fromImage(grayscale_image)
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if (
@@ -479,6 +551,27 @@ class CustomTableView(QTableView):
         self._lock_resize = False
 
 
+class DataLoader(QThread):
+    # 定义信号：任务完成时发送数据列表
+    data_loaded = pyqtSignal(list)
+
+    def __init__(self, tool_instance: "DarkestDungeonModSyncTool"):
+        super().__init__()
+        self.tool = tool_instance
+
+    def run(self):
+        # 在后台线程中调用“纯逻辑”的数据获取方法
+        # 注意：这里千万不要操作任何 UI 控件（如 QLabel, QTable 等），否则会崩
+        time.sleep(5)  # 确保 UI 线程有时间显示 Loading 标签
+        try:
+            # 调用 tool 实例的方法获取数据
+            data = self.tool.load_data_logic()
+            self.data_loaded.emit(data)
+        except Exception as e:
+            logger.error(f"数据加载出错: {e}")
+            self.data_loaded.emit([])  # 出错发个空列表防止死等
+
+
 @managed
 class DarkestDungeonModSyncTool(mobase.IPluginTool):
     def __init__(self):
@@ -533,15 +626,18 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
             self._widget.setWindowTitle("DD Mod Sync Tool")  # 标题简洁一点
             self._widget.resize(1200, 700)  # 稍微大一点
 
-            data = self.init_data()
-
+            # --- 布局初始化 ---
             layout = QVBoxLayout()
             # 设置整体边距，不要紧贴窗口边缘
             layout.setContentsMargins(20, 20, 20, 20)
             layout.setSpacing(15)
 
+            # 标题 (保持不变)
+            title_label = QLabel("Darkest Dungeon Mod Sync")
+            title_label.setStyleSheet(SYNC_TOOL_WINDOW_TITLE_STYLE)
+
             # ===============================================
-            # [新增] 设置区域 (Auto Sync & Auto Update)
+            # 设置区域 (Auto Sync & Auto Update)
             # ===============================================
             settings_layout = QHBoxLayout()
             settings_layout.setSpacing(20)  # 两个勾选框之间的间距
@@ -550,14 +646,13 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
             self.chk_auto_sync = QCheckBox("开启Mod自动同步 (Auto Sync)")
             self.chk_auto_update = QCheckBox("开启Mod自动更新 (Auto Update)")
 
-            # 2. 设置样式 (匹配你的 Modern Flat Style)
+            # 2. 勾选框样式
             self.chk_auto_sync.setStyleSheet(SYNC_TOOL_CHECKBOX_STYLE)
             self.chk_auto_update.setStyleSheet(SYNC_TOOL_CHECKBOX_STYLE)
             self.chk_auto_sync.setCursor(Qt.CursorShape.PointingHandCursor)
             self.chk_auto_update.setCursor(Qt.CursorShape.PointingHandCursor)
 
             # 3. 读取 MO2 当前设置并初始化状态
-            # 注意：pluginSetting 返回值可能需要转 bool，视 MO2 版本而定，这里加个 bool() 更安全
             init_sync = self._organizer.pluginSetting(self.name(), "auto_sync_enabled")
             init_update = self._organizer.pluginSetting(
                 self.name(), "auto_update_enabled"
@@ -576,11 +671,17 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
             settings_layout.addStretch()  # 将勾选框推到左边
             # ===============================================
 
+            # --- 核心变化区域 ---
+
+            # A. 创建一个 Loading 标签 (默认显示)
+            self.loading_label = QLabel("正在扫描 Mod 数据，请稍候...", self._widget)
+            self.loading_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.loading_label.setStyleSheet("font-size: 16px; color: #666;")
+
             # 创建自定义表格视图和模型
             self.table = CustomTableView()
-            self.model = SyncTableModel(data)
-            logger.debug(data)
-            self.table.setModel(self.model)
+            # 暂时不设置 Model，因为数据还没来
+            self.table.setVisible(False)
 
             # --- 样式美化核心区域 ---
 
@@ -611,43 +712,9 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
             # 增加行高，给内容呼吸空间
             vertical_header.setDefaultSectionSize(128)
 
-            # ===============================================
-            # 关键修改：按钮容器化
-            # ===============================================
-            action_col_idx = SyncTableModel._ID_TO_INDEX["action"]
-
-            for row in range(self.model.rowCount()):
-                # 1. 创建一个容器 Widget
-                container_widget = QWidget()
-                container_layout = QHBoxLayout(container_widget)
-                container_layout.setContentsMargins(0, 0, 0, 0)
-                container_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)  # 居中对齐
-
-                # 2. 创建按钮
-                btn = QPushButton("➡️同步➡️")
-                btn.setCursor(Qt.CursorShape.PointingHandCursor)  # 鼠标悬停变手型
-                btn.setFixedSize(60, 28)  # 固定按钮大小，精致一点
-
-                # 3. 按钮样式 (Flat Design)
-                btn.setStyleSheet(SYNC_TOOL_SYNC_BUTTON_STYLE)
-
-                # 4. 绑定事件
-                btn.clicked.connect(lambda checked, r=row: self.on_sync_clicked(r))
-
-                # 5. 将按钮放入容器，再放入表格
-                container_layout.addWidget(btn)
-                index = self.model.index(row, action_col_idx)
-                self.table.setIndexWidget(index, container_widget)
-            # ===============================================
-
-            # 顶部标题栏美化
-            title_label = QLabel("Darkest Dungeon Mod Sync")
-            title_label.setStyleSheet(SYNC_TOOL_WINDOW_TITLE_STYLE)
-
-            # 底部按钮区域
+            # 底部按钮 (保持不变)
             btn_layout = QHBoxLayout()
-            btn_layout.addStretch()  # 弹簧，把关闭按钮顶到右边
-
+            btn_layout.addStretch()
             btn_close = QPushButton("关闭窗口")
             btn_close.setFixedSize(100, 36)
             btn_close.setStyleSheet(SYNC_TOOL_CLOSE_BUTTON_STYLE)
@@ -656,14 +723,65 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
 
             layout.addWidget(title_label)
             layout.addLayout(settings_layout)
+            layout.addWidget(self.loading_label)
             layout.addWidget(self.table)
-            layout.addLayout(btn_layout)  # 底部按钮单独放一个layout
+            layout.addLayout(btn_layout)
 
             self._widget.setLayout(layout)
+
+            # --- 启动后台线程 ---
+            # 必须保存为 self 属性，否则局部变量会被垃圾回收导致线程中断
+            self.loader = DataLoader(self)
+            self.loader.data_loaded.connect(self.on_data_loaded)
+            self.loader.start()
 
         self._widget.show()
         self._widget.raise_()
         self._widget.activateWindow()
+
+    def on_data_loaded(self, data: list[ModSyncInfo]):
+        # A. 隐藏 Loading，显示表格
+        self.loading_label.hide()
+        self.table.setVisible(True)
+
+        # B. 初始化 Model
+        self.model = SyncTableModel(data)
+        self.table.setModel(self.model)
+
+        # C. 重新绑定 Action 列的按钮 (逻辑从原来 display 搬过来)
+        action_col_idx = SyncTableModel._ID_TO_INDEX["action"]
+        for row in range(self.model.rowCount()):
+            item = self.model._data[row]
+            container_widget = QWidget()
+            container_layout = QHBoxLayout(container_widget)
+            container_layout.setContentsMargins(0, 0, 0, 0)
+            container_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+            btn_text = "同步"
+            btn_style = SYNC_TOOL_SYNC_BUTTON_STYLE
+            if item.status == SyncStatus.SYNCABLE:
+                btn_text = "同步"
+            elif item.status == SyncStatus.UPDATEABLE:
+                btn_text = "更新"
+                btn_style += "QPushButton { background-color: #27ae60; }"
+            elif item.status == SyncStatus.SYNCED:
+                btn_text = "重新同步"
+                btn_style += "QPushButton { background-color: #95a5a6; }"
+
+            btn = QPushButton(btn_text)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedSize(75, 28)
+            btn.setStyleSheet(btn_style)
+            btn.clicked.connect(lambda checked, r=row: self.on_sync_clicked(r))
+
+            container_layout.addWidget(btn)
+            index = self.model.index(row, action_col_idx)
+            self.table.setIndexWidget(index, container_widget)
+
+        # D. 触发布局刷新 (确保列宽正确)
+        # CustomTableView 在 setModel 时已经初始化了权重，
+        # 但这里可能需要手动触发一次 resize 确保填满
+        self.table.apply_stretch_layout()
 
     def _on_auto_sync_toggled(self, checked: bool):
         """当自动同步勾选框状态改变时触发"""
@@ -694,7 +812,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
         game = Registry.get(DarkestDungeonGame)
         return Path(game.gameDirectory().absolutePath())
 
-    def init_data(self) -> list[ModSyncInfo]:
+    def load_data_logic(self) -> list[ModSyncInfo]:
         mod_status_map: dict[str, ModSyncInfo] = {}
         mod_status_map = self.get_mo_mods(mod_status_map)
         mod_status_map = self.get_workshop_mods(mod_status_map)
@@ -751,36 +869,47 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
         if not mods_path.exists():
             return mod_status_map
 
+        # 预先计算已占用的 ID 集合 ---
+        existing_ids = set()
+        for m in mod_status_map.values():
+            if m.id and m.id.isdigit():
+                existing_ids.add(int(m.id))
+
+        next_id = 0  # 游标
+
         path_status = {mod.path1: mod for mod in mod_status_map.values() if mod.path1}
-        for mod_dir in mods_path.iterdir():
-            if not mod_dir.is_dir() or mod_dir.name == "!!MOD":
-                continue
-            mod_xml_path = mod_dir / "project.xml"
-            if not mod_xml_path.exists():
-                continue
-            if mod_dir in path_status:
-                status = path_status[mod_dir]
-            else:
-                id = str(
-                    self.find_missing_number([
-                        m.id for m in mod_status_map.values() if m.id
-                    ])
-                )
-                status = ModSyncInfo(id=id, path1=mod_dir)
-                mod_status_map[id] = status
-            mod_dir = mod_dir.resolve()
-            mod_last_mtime = self.get_last_mtime(mod_dir)
-            mod_name = self.get_mod_name(mod_xml_path)
-            mod_describe = self.get_mod_description(mod_xml_path)
-            mod_icon_path = mod_dir / "preview_icon.png"
-            if mod_icon_path.exists():
-                status.icon1 = mod_icon_path
-            status.update(
-                name1=mod_name,
-                describe1=mod_describe,
-                path1=mod_dir,
-                timeupdated1=str(mod_last_mtime),
-            )
+        # 使用 scandir 迭代器
+        with os.scandir(mods_path) as it:
+            for entry in it:
+                if not entry.is_dir() or entry.name == "!!MOD":
+                    continue
+
+                # 转换为 Path 对象前先判断关键文件是否存在（减少对象创建开销）
+                xml_path = Path(entry.path) / "project.xml"
+                if not xml_path.exists():
+                    continue
+
+                mod_dir = Path(entry.path).resolve()
+
+                if mod_dir in path_status:
+                    status = path_status[mod_dir]
+                else:
+                    # --- 优化点：快速查找下一个可用 ID ---
+                    while next_id in existing_ids:
+                        next_id += 1
+
+                    new_id_str = str(next_id)
+                    existing_ids.add(next_id)  # 标记为已用
+
+                    status = ModSyncInfo(id=new_id_str, path1=mod_dir)
+                    mod_status_map[new_id_str] = status
+
+                status.path1 = mod_dir
+                status.timeupdated1 = self.get_last_mtime(mod_dir)
+                status.name1, status.describe1 = self._get_xml_data(xml_path)
+                mod_icon_path = mod_dir / "preview_icon.png"
+                if mod_icon_path.exists():
+                    status.icon1 = mod_icon_path
         logger.debug(f"get {len(mod_status_map)} local mods")
         return mod_status_map
 
@@ -818,67 +947,86 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
     def refine_status(
         self, mod_status_map: dict[str, ModSyncInfo]
     ) -> dict[str, ModSyncInfo]:
+        """精炼同步状态并预设目标路径"""
+        mods_root = Path(self._organizer.modsPath())
+
         for status in mod_status_map.values():
+            # 情况 A: 只有源，没有 MO2 里的对应 Mod -> 需要同步
             if status.path2 is None and status.path1 is not None:
                 status.status = SyncStatus.SYNCABLE
-                mod_name = re.sub(
-                    r'[\\\/:*?"<>|]', "_", status.name1 or "空mod名"
+                # 过滤非法字符
+                safe_name = re.sub(
+                    r'[\\\/:*?"<>|]', "_", status.name1 or "Unnamed_Mod"
                 ).strip()
-                status.name2 = mod_name
-                status.path2 = Path(self._organizer.modsPath()) / mod_name
+                status.name2 = safe_name
+                status.path2 = mods_root / safe_name
                 status.describe2 = status.describe1
                 status.icon2 = status.icon1
+
+            # 情况 B: 只有 MO2 有，源头找不到了 (可能是手动移动过)
             elif status.path2 is not None and status.path1 is None:
                 status.status = SyncStatus.SYNCED
+
+            # 情况 C: 两边都有 -> 检查更新
             elif status.path2 is not None and status.path1 is not None:
-                if (
-                    status.timeupdated1
-                    and status.timeupdated2
-                    and status.timeupdated1 > status.timeupdated2
-                ):
-                    status.status = SyncStatus.UPDATEABLE
-                else:
+                try:
+                    t1 = int(status.timeupdated1 or 0)
+                    t2 = int(status.timeupdated2 or 0)
+                    if t1 > t2:
+                        status.status = SyncStatus.UPDATEABLE
+                    else:
+                        status.status = SyncStatus.SYNCED
+                except (ValueError, TypeError):
                     status.status = SyncStatus.SYNCED
+
         return mod_status_map
 
     def get_last_mtime(self, path: Path) -> int:
-        last_mtime: int = 0
-        # 使用 scandir 获取 entry，一次性拿到所有元数据
-        with os.scandir(path) as it:
-            for entry in it:
+        """高效获取文件夹内最后修改时间 (Unix时间戳)"""
+        max_mtime = 0
+        try:
+            for entry in os.scandir(path):
                 if entry.is_file():
-                    stat = entry.stat()
-                    last_mtime = max(last_mtime, stat.st_mtime_ns)
+                    # 仅对比秒级即可，ns 可能会因文件系统差异导致误判更新
+                    max_mtime = max(max_mtime, int(entry.stat().st_mtime))
                 elif entry.is_dir():
-                    # 递归
-                    last_mtime = max(last_mtime, self.get_last_mtime(Path(entry.path)))
-        return last_mtime
+                    max_mtime = max(max_mtime, self.get_last_mtime(Path(entry.path)))
+        except PermissionError:
+            logger.warning(f"无权访问路径: {path}")
+        return max_mtime
 
     def find_missing_number(self, nums_str: list[str]) -> int:
-        num_set = {int(x) for x in nums_str}
+        """查找最小可用 ID (用于非工坊 mod)"""
+        if not nums_str:
+            return 0
+        # 过滤非数字字符串，防止 int() 崩溃
+        num_set = set()
+        for x in nums_str:
+            if x and x.isdigit():
+                num_set.add(int(x))
 
         current = 0
         while current in num_set:
             current += 1
-
         return current
 
-    def get_mod_description(self, xml_path: Path | str):
-        mod_describe = "无描述"
-        xml_path = Path(xml_path)
-        if xml_path.exists():
-            root = ET.parse(xml_path)
-            describe = root.find("ItemDescription")
-            if describe is not None:
-                mod_describe = describe.text
-        return mod_describe
+    def _get_xml_data(self, xml_path: Path) -> tuple[str, str]:
+        if not xml_path.exists():
+            return "无名称", "无描述"
+        try:
+            # 仅读取我们需要的部分，不需要构建完整的 DOM 树（对于巨大的xml有帮助，但project.xml通常很小，保持现状即可）
+            # 主要优化是减少路径对象的反复创建
+            tree = ET.parse(xml_path)
+            root = tree.getroot()
+            # 使用 findtext 简化代码，提供默认值
+            name = root.findtext("Title", default="无名称")
+            desc = root.findtext("ItemDescription", default="无描述")
+            return name, desc
+        except (ET.ParseError, OSError):
+            return "无名称", "无描述"
 
     def get_mod_name(self, xml_path: Path | str):
-        mod_name = "无名称"
-        xml_path = Path(xml_path)
-        if xml_path.exists():
-            root = ET.parse(xml_path)
-            name = root.find("Title")
-            if name is not None:
-                mod_name = name.text
-        return mod_name
+        return self._get_xml_data(Path(xml_path))[0]
+
+    def get_mod_description(self, xml_path: Path | str):
+        return self._get_xml_data(Path(xml_path))[1]
