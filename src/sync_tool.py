@@ -27,7 +27,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .config import ASSETS_PATH
+from .config import (
+    ASSETS_PATH,
+    SYNC_TOOL_CHECKBOX_STYLE,
+    SYNC_TOOL_CLOSE_BUTTON_STYLE,
+    SYNC_TOOL_SYNC_BUTTON_STYLE,
+    SYNC_TOOL_TABLE_STYLE,
+    SYNC_TOOL_WINDOW_TITLE_STYLE,
+)
 from .game_basic import DarkestDungeonGameBasic
 from .utils.logger import logger
 from .utils.steam_utils import find_workshop_data, find_workshop_path
@@ -537,28 +544,8 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
             self.chk_auto_update = QCheckBox("开启Mod自动更新 (Auto Update)")
 
             # 2. 设置样式 (匹配你的 Modern Flat Style)
-            checkbox_style = """
-                QCheckBox {
-                    font-size: 14px;
-                    color: #555;
-                    spacing: 8px;
-                }
-                QCheckBox::indicator {
-                    width: 18px;
-                    height: 18px;
-                    border: 1px solid #ccc;
-                    border-radius: 3px;
-                    background: white;
-                }
-                QCheckBox::indicator:checked {
-                    background-color: #1976d2; /* 与按钮颜色一致 */
-                    border-color: #1976d2;
-                    image: url(:/qt-project.org/styles/commonstyle/images/standardbutton-apply-16.png); /* 这里用内置资源或者你自己画个勾 */
-                }
-                /* 由于Qt内置check图标比较麻烦，这里用纯色示意选中，或者你可以去掉image行 */
-            """
-            self.chk_auto_sync.setStyleSheet(checkbox_style)
-            self.chk_auto_update.setStyleSheet(checkbox_style)
+            self.chk_auto_sync.setStyleSheet(SYNC_TOOL_CHECKBOX_STYLE)
+            self.chk_auto_update.setStyleSheet(SYNC_TOOL_CHECKBOX_STYLE)
             self.chk_auto_sync.setCursor(Qt.CursorShape.PointingHandCursor)
             self.chk_auto_update.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -597,59 +584,8 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
             self.table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
 
             # 定义现代风格的 QSS
-            modern_style = """
-                /* 表格整体 */
-                QTableView {
-                    background-color: #ffffff;
-                    border: 1px solid #e0e0e0;
-                    border-radius: 8px;
-                    selection-background-color: #f0f7ff; /* 选中行变为极淡的蓝色 */
-                    selection-color: #333333; /* 选中文字颜色 */
-                    font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
-                    font-size: 13px;
-                    outline: 0; /* 去除点击时的虚线框 */
-                }
-                
-                /* 每一项 (单元格) */
-                QTableView::item {
-                    padding: 5px;
-                    border-bottom: 1px solid #f0f0f0; /* 只保留极淡的下划线 */
-                }
-                
-                QTableView::item:selected {
-                    background-color: #e3f2fd; /* 选中状态 */
-                    border-bottom: 1px solid #bbdefb;
-                }
 
-                /* 表头 */
-                QHeaderView::section {
-                    background-color: #fafafa;
-                    color: #5f6368;
-                    padding: 8px;
-                    border: none;
-                    border-bottom: 2px solid #eeeeee;
-                    font-weight: bold;
-                    font-size: 12px;
-                    text-transform: uppercase; /* 英文大写，看起来更专业 */
-                }
-                
-                /* 滚动条美化 (可选，防止原生滚动条太丑) */
-                QScrollBar:vertical {
-                    border: none;
-                    background: #f1f1f1;
-                    width: 8px;
-                    margin: 0px;
-                }
-                QScrollBar::handle:vertical {
-                    background: #c1c1c1;
-                    min-height: 20px;
-                    border-radius: 4px;
-                }
-                QScrollBar::handle:vertical:hover {
-                    background: #a8a8a8;
-                }
-            """
-            self.table.setStyleSheet(modern_style)
+            self.table.setStyleSheet(SYNC_TOOL_TABLE_STYLE)
 
             # 设置表头行为
             header = self.table.horizontalHeader()
@@ -686,24 +622,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
                 btn.setFixedSize(60, 28)  # 固定按钮大小，精致一点
 
                 # 3. 按钮样式 (Flat Design)
-                btn.setStyleSheet("""
-                    QPushButton {
-                        background-color: #ffffff;
-                        color: #1976d2; /* 谷歌蓝 */
-                        border: 1px solid #1976d2;
-                        border-radius: 4px;
-                        font-weight: bold;
-                        font-size: 12px;
-                    }
-                    QPushButton:hover {
-                        background-color: #1976d2;
-                        color: #ffffff;
-                    }
-                    QPushButton:pressed {
-                        background-color: #1565c0;
-                        color: #ffffff;
-                    }
-                """)
+                btn.setStyleSheet(SYNC_TOOL_SYNC_BUTTON_STYLE)
 
                 # 4. 绑定事件
                 btn.clicked.connect(lambda checked, r=row: self.on_sync_clicked(r))
@@ -716,12 +635,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
 
             # 顶部标题栏美化
             title_label = QLabel("Darkest Dungeon Mod Sync")
-            title_label.setStyleSheet("""
-                font-size: 20px;
-                font-weight: bold;
-                color: #2c3e50;
-                margin-bottom: 10px;
-            """)
+            title_label.setStyleSheet(SYNC_TOOL_WINDOW_TITLE_STYLE)
 
             # 底部按钮区域
             btn_layout = QHBoxLayout()
@@ -729,17 +643,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
 
             btn_close = QPushButton("关闭窗口")
             btn_close.setFixedSize(100, 36)
-            btn_close.setStyleSheet("""
-                QPushButton {
-                    background-color: #f5f5f5;
-                    color: #333;
-                    border: 1px solid #ddd;
-                    border-radius: 4px;
-                }
-                QPushButton:hover {
-                    background-color: #e0e0e0;
-                }
-            """)
+            btn_close.setStyleSheet(SYNC_TOOL_CLOSE_BUTTON_STYLE)
             btn_close.clicked.connect(self._widget.close)
             btn_layout.addWidget(btn_close)
 
@@ -779,25 +683,11 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
         dlg.start_sync(tasks)
         dlg.exec()
 
-    def get_mod_description(self, xml_path: Path | str):
-        mod_describe = "无描述"
-        xml_path = Path(xml_path)
-        if xml_path.exists():
-            root = ET.parse(xml_path)
-            describe = root.find("ItemDescription")
-            if describe is not None:
-                mod_describe = describe.text
-        return mod_describe
-
-    def get_mod_name(self, xml_path: Path | str):
-        mod_describe = "无描述"
-        xml_path = Path(xml_path)
-        if xml_path.exists():
-            root = ET.parse(xml_path)
-            describe = root.find("Title")
-            if describe is not None:
-                mod_describe = describe.text
-        return mod_describe
+    def init_data(self) -> list[ModSyncInfo]:
+        mod_status_map: dict[str, ModSyncInfo] = {}
+        mod_status_map = self.get_mo_mods(mod_status_map)
+        mod_status_map = self.get_workshop_mods(mod_status_map)
+        return [i for i in mod_status_map.values()]
 
     def get_mo_mods(
         self, mod_status_map: dict[str, ModSyncInfo]
@@ -868,7 +758,22 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
                 status.name1 = self.get_mod_name(workshop_mod_path_xml)
         return mod_status_map
 
-    def init_data(self):
-        mod_status_map: dict[str, ModSyncInfo] = self.get_mo_mods({})
-        mod_status_map = self.get_workshop_mods(mod_status_map)
-        return [i for i in mod_status_map.values()]
+    def get_mod_description(self, xml_path: Path | str):
+        mod_describe = "无描述"
+        xml_path = Path(xml_path)
+        if xml_path.exists():
+            root = ET.parse(xml_path)
+            describe = root.find("ItemDescription")
+            if describe is not None:
+                mod_describe = describe.text
+        return mod_describe
+
+    def get_mod_name(self, xml_path: Path | str):
+        mod_name = "无名称"
+        xml_path = Path(xml_path)
+        if xml_path.exists():
+            root = ET.parse(xml_path)
+            name = root.find("Title")
+            if name is not None:
+                mod_name = name.text
+        return mod_name
