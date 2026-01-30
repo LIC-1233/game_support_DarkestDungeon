@@ -1,3 +1,5 @@
+import os
+import re
 import shutil
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -35,7 +37,9 @@ from .config import (
     SYNC_TOOL_TABLE_STYLE,
     SYNC_TOOL_WINDOW_TITLE_STYLE,
 )
+from .game import DarkestDungeonGame
 from .game_basic import DarkestDungeonGameBasic
+from .utils.instance_manager import Registry, managed
 from .utils.logger import logger
 from .utils.steam_utils import find_workshop_data, find_workshop_path
 
@@ -209,16 +213,16 @@ class SyncStatus(Enum):
 @dataclass
 class ModSyncInfo:
     id: str
-    icon1: str | Path | None = None
+    icon1: Path | None = None
     name1: str | None = ""
     describe1: str | None = ""
-    path1: Path | str | None = ""
-    timeupdated1: str | None = None
-    icon2: str | Path | None = ""
+    path1: Path | None = None
+    timeupdated1: int | None = None
+    icon2: Path | None = None
     name2: str | None = ""
     describe2: str | None = ""
-    path2: Path | str | None = ""
-    timeupdated2: str | None = None
+    path2: Path | None = None
+    timeupdated2: int | None = None
     isworkshop: bool = False
     status: SyncStatus = SyncStatus.SYNCED
 
@@ -313,6 +317,8 @@ class SyncTableModel(QAbstractTableModel):
             value = getattr(item, column.field)
             # 如果是路径对象，转换为字符串
             if column.col_type == ColumnType.ICON:
+                return ""
+            elif value is None:
                 return ""
             else:
                 return str(value)
@@ -473,6 +479,7 @@ class CustomTableView(QTableView):
         self._lock_resize = False
 
 
+@managed
 class DarkestDungeonModSyncTool(mobase.IPluginTool):
     def __init__(self):
         super().__init__()
@@ -683,10 +690,16 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
         dlg.start_sync(tasks)
         dlg.exec()
 
+    def get_game_path(self) -> Path:
+        game = Registry.get(DarkestDungeonGame)
+        return Path(game.gameDirectory().absolutePath())
+
     def init_data(self) -> list[ModSyncInfo]:
         mod_status_map: dict[str, ModSyncInfo] = {}
         mod_status_map = self.get_mo_mods(mod_status_map)
         mod_status_map = self.get_workshop_mods(mod_status_map)
+        mod_status_map = self.get_local_mods(mod_status_map)
+        mod_status_map = self.refine_status(mod_status_map)
         return [i for i in mod_status_map.values()]
 
     def get_mo_mods(
@@ -704,28 +717,70 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
             mod_id = str(mod.pluginSetting(self.name(), "id"))
             mod_timeupdated = str(mod.pluginSetting(self.name(), "timeupdated"))
             mod_describe = self.get_mod_description(mod_xml_path)
+            mod_isworkshop = bool(mod.pluginSetting(self.name(), "isworkshop"))
             mod_icon = None
             if mod_icon_path.exists():
                 mod_icon = mod_icon_path
 
             if mod_id in mod_status_map:
-                mod_status_map[mod_id].update(
-                    icon2=mod_icon,
-                    name2=mod_name,
-                    describe2=mod_describe,
-                    path2=mod_path,
-                    timeupdated2=mod_timeupdated,
-                )
+                status = mod_status_map[mod_id]
             else:
-                status = ModSyncInfo(
-                    id=mod_id,
-                    icon2=mod_icon,
-                    name2=mod_name,
-                    describe2=mod_describe,
-                    path2=mod_path,
-                    timeupdated2=mod_timeupdated,
-                )
+                status = ModSyncInfo(id=mod_id)
                 mod_status_map[mod_id] = status
+
+            status.update(
+                icon2=mod_icon,
+                name2=mod_name,
+                describe2=mod_describe,
+                path2=mod_path,
+                timeupdated2=mod_timeupdated,
+                isworkshop=mod_isworkshop,
+            )
+            if not mod_isworkshop:
+                source_path = mod.pluginSetting(self.name(), "source_path")
+                if source_path:
+                    assert type(source_path) is str
+                    status.path1 = self.get_game_path() / "mods" / source_path
+        logger.debug(f"get {len(mod_status_map)} mo managed mods")
+        return mod_status_map
+
+    def get_local_mods(
+        self, mod_status_map: dict[str, ModSyncInfo]
+    ) -> dict[str, ModSyncInfo]:
+        mods_path = self.get_game_path() / "mods"
+        if not mods_path.exists():
+            return mod_status_map
+
+        path_status = {mod.path1: mod for mod in mod_status_map.values() if mod.path1}
+        for mod_dir in mods_path.iterdir():
+            if not mod_dir.is_dir() or mod_dir.name == "!!MOD":
+                continue
+            mod_xml_path = mod_dir / "project.xml"
+            if not mod_xml_path.exists():
+                continue
+            if mod_dir in path_status:
+                status = path_status[mod_dir]
+            else:
+                id = str(
+                    self.find_missing_number([
+                        m.id for m in mod_status_map.values() if m.id
+                    ])
+                )
+                status = ModSyncInfo(id=id, path1=mod_dir)
+                mod_status_map[id] = status
+            mod_dir = mod_dir.resolve()
+            mod_last_mtime = self.get_last_mtime(mod_dir)
+            mod_name = self.get_mod_name(mod_xml_path)
+            mod_describe = self.get_mod_description(mod_xml_path)
+            mod_icon_path = mod_dir / "preview_icon.png"
+            if mod_icon_path.exists():
+                status.icon1 = mod_icon_path
+            status.update(
+                name1=mod_name,
+                describe1=mod_describe,
+                path1=mod_dir,
+                timeupdated1=str(mod_last_mtime),
+            )
         logger.debug(f"get {len(mod_status_map)} local mods")
         return mod_status_map
 
@@ -736,6 +791,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
         workshop_path = find_workshop_path().get(DarkestDungeonGameBasic.GameSteamId)
         if not workshop_rawdata or not workshop_path:
             return mod_status_map
+        workshop_path = workshop_path.resolve()
         workshop_data: dict[str, dict[str, str]] = workshop_rawdata["AppWorkshop"][
             "WorkshopItemsInstalled"
         ]
@@ -749,14 +805,63 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
             workshop_mod_path = workshop_path / workshop_id
             workshop_mod_path_icon = workshop_mod_path / "preview_icon.png"
             workshop_mod_path_xml = workshop_mod_path / "project.xml"
-            status.timeupdated1 = workshop_item["timeupdated"]
+            status.timeupdated1 = int(workshop_item["timeupdated"])
             status.path1 = workshop_mod_path
             if workshop_mod_path_icon.exists():
                 status.icon1 = workshop_mod_path_icon
             if workshop_mod_path_xml.exists():
                 status.describe1 = self.get_mod_description(workshop_mod_path_xml)
                 status.name1 = self.get_mod_name(workshop_mod_path_xml)
+        logger.debug(f"get {len(mod_status_map)} workshop mods")
         return mod_status_map
+
+    def refine_status(
+        self, mod_status_map: dict[str, ModSyncInfo]
+    ) -> dict[str, ModSyncInfo]:
+        for status in mod_status_map.values():
+            if status.path2 is None and status.path1 is not None:
+                status.status = SyncStatus.SYNCABLE
+                mod_name = re.sub(
+                    r'[\\\/:*?"<>|]', "_", status.name1 or "空mod名"
+                ).strip()
+                status.name2 = mod_name
+                status.path2 = Path(self._organizer.modsPath()) / mod_name
+                status.describe2 = status.describe1
+                status.icon2 = status.icon1
+            elif status.path2 is not None and status.path1 is None:
+                status.status = SyncStatus.SYNCED
+            elif status.path2 is not None and status.path1 is not None:
+                if (
+                    status.timeupdated1
+                    and status.timeupdated2
+                    and status.timeupdated1 > status.timeupdated2
+                ):
+                    status.status = SyncStatus.UPDATEABLE
+                else:
+                    status.status = SyncStatus.SYNCED
+        return mod_status_map
+
+    def get_last_mtime(self, path: Path) -> int:
+        last_mtime: int = 0
+        # 使用 scandir 获取 entry，一次性拿到所有元数据
+        with os.scandir(path) as it:
+            for entry in it:
+                if entry.is_file():
+                    stat = entry.stat()
+                    last_mtime = max(last_mtime, stat.st_mtime_ns)
+                elif entry.is_dir():
+                    # 递归
+                    last_mtime = max(last_mtime, self.get_last_mtime(Path(entry.path)))
+        return last_mtime
+
+    def find_missing_number(self, nums_str: list[str]) -> int:
+        num_set = {int(x) for x in nums_str}
+
+        current = 0
+        while current in num_set:
+            current += 1
+
+        return current
 
     def get_mod_description(self, xml_path: Path | str):
         mod_describe = "无描述"

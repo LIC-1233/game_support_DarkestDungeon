@@ -21,11 +21,13 @@ from .game_basic import DarkestDungeonGameBasic
 from .mod_data_checker import DarkestDungeonModDataChecker
 from .mod_data_content import DarkestDungeonModDataContent
 from .save import DarkestDungeonSaveGameInfo
+from .utils.instance_manager import managed
 from .utils.json_merger import JsonMerger
 from .utils.logger import logger
 from .utils.trinket_rarity_merger import trinket_rarity_merge
 
 
+@managed
 class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
     overwrite_path: Path
 
