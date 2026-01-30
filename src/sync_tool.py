@@ -1,7 +1,6 @@
 import os
 import re
 import shutil
-import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from enum import Enum, auto
@@ -25,6 +24,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QStackedWidget,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -562,7 +562,6 @@ class DataLoader(QThread):
     def run(self):
         # 在后台线程中调用“纯逻辑”的数据获取方法
         # 注意：这里千万不要操作任何 UI 控件（如 QLabel, QTable 等），否则会崩
-        time.sleep(5)  # 确保 UI 线程有时间显示 Loading 标签
         try:
             # 调用 tool 实例的方法获取数据
             data = self.tool.load_data_logic()
@@ -674,6 +673,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
             # --- 核心变化区域 ---
 
             # A. 创建一个 Loading 标签 (默认显示)
+            self.container_stack = QStackedWidget()
             self.loading_label = QLabel("正在扫描 Mod 数据，请稍候...", self._widget)
             self.loading_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.loading_label.setStyleSheet("font-size: 16px; color: #666;")
@@ -721,10 +721,11 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
             btn_close.clicked.connect(self._widget.close)
             btn_layout.addWidget(btn_close)
 
+            self.container_stack.addWidget(self.loading_label)  # 索引 0
+            self.container_stack.addWidget(self.table)  # 索引 1
             layout.addWidget(title_label)
             layout.addLayout(settings_layout)
-            layout.addWidget(self.loading_label)
-            layout.addWidget(self.table)
+            layout.addWidget(self.container_stack)
             layout.addLayout(btn_layout)
 
             self._widget.setLayout(layout)
@@ -741,7 +742,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
 
     def on_data_loaded(self, data: list[ModSyncInfo]):
         # A. 隐藏 Loading，显示表格
-        self.loading_label.hide()
+        self.container_stack.setCurrentIndex(1)
         self.table.setVisible(True)
 
         # B. 初始化 Model
