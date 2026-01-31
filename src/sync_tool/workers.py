@@ -2,12 +2,7 @@ import shutil
 from pathlib import Path
 
 import mobase
-from PyQt6.QtCore import (
-    QMutex,
-    QThread,
-    QWaitCondition,
-    pyqtSignal,
-)
+from PyQt6.QtCore import QMutex, QMutexLocker, QThread, QWaitCondition, pyqtSignal
 
 from ..utils.logger import logger
 from .data_types import ModSyncInfo, SyncStatus
@@ -16,8 +11,12 @@ from .logic import SyncManager
 
 class SyncWorker(QThread):
     # 信号定义
-    progress_total: pyqtSignal = pyqtSignal(int, int)  # (当前处理的文件夹序号, 文件夹总数)
-    progress_current: pyqtSignal = pyqtSignal(int, int)  # (当前文件序号, 当前文件夹文件总数)
+    progress_total: pyqtSignal = pyqtSignal(
+        int, int
+    )  # (当前处理的文件夹序号, 文件夹总数)
+    progress_current: pyqtSignal = pyqtSignal(
+        int, int
+    )  # (当前文件序号, 当前文件夹文件总数)
     status_msg: pyqtSignal = pyqtSignal(str)  # 状态栏文字
     finished_all: pyqtSignal = pyqtSignal()  # 全部完成
     error_occurred: pyqtSignal = pyqtSignal(str)  # 错误信息
@@ -83,12 +82,11 @@ class SyncWorker(QThread):
             if mod_name:
                 try:
                     # 主线程创建新的mod
-                    self.mutex.lock()  # 获取锁
+                    locker = QMutexLocker(self.mutex)
                     self._last_created_mod = None
                     self.request_create_mod.emit(mod_name)
                     if not self.condition.wait(self.mutex, 3000000):
                         self.error_occurred.emit("创建 Mod 超时，主线程未响应")
-                        self.mutex.unlock()
                         continue
                     if self._last_created_mod:
                         # 更新dst为目标路径
@@ -111,7 +109,7 @@ class SyncWorker(QThread):
                         dst = Path(self._last_created_mod.absolutePath())
                         mod_name = self._last_created_mod.name()
 
-                        # 仿照 game_darkestdungeon.py 1448-1480 应用元数据
+                        # 应用元数据
                         project_xml = src / "project.xml"
                         if project_xml.exists():
                             mod_xml_data = self._manager.parse_project_xml(project_xml)
@@ -142,6 +140,8 @@ class SyncWorker(QThread):
                         self.error_occurred.emit(f"无法创建mod: {mod_name}")
                         task.status = source_status  # 恢复原状态
                         continue
+
+                    del locker
                 except Exception as e:
                     self.error_occurred.emit(f"创建mod出错: {str(e)}")
                     continue

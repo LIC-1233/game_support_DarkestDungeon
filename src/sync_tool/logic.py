@@ -39,8 +39,8 @@ class SyncManager:
 
             mod_id = str(mod.pluginSetting(self.plugin_name, "id"))
             mod_timeupdated = str(mod.pluginSetting(self.plugin_name, "timeupdated"))
-            mod_name, mod_describe = self._get_xml_data(mod_xml_path)
-            mod_isworkshop = bool(mod.pluginSetting(self.plugin_name, "isworkshop"))
+            _, mod_describe = self._get_xml_data(mod_xml_path)
+            mod_isworkshop = mod.pluginSetting(self.plugin_name, "isworkshop")
             mod_icon = None
             if mod_icon_path.exists():
                 mod_icon = mod_icon_path
@@ -59,11 +59,14 @@ class SyncManager:
                 timeupdated2=mod_timeupdated,
                 isworkshop=mod_isworkshop,
             )
-            if not mod_isworkshop:
+            logger.debug(f"mod_isworkshop: {mod_isworkshop}")
+            if mod_isworkshop is False or mod_isworkshop == "false":
                 source_path = mod.pluginSetting(self.plugin_name, "source_path")
+                logger.debug(f"source_path: {source_path}")
                 if source_path:
                     assert type(source_path) is str
                     status.path1 = self.game_path / "mods" / source_path
+                    logger.debug(f"add mo: {status.path1}")
         logger.debug(f"get {len(mod_status_map)} mo managed mods")
         return mod_status_map
 

@@ -35,10 +35,10 @@ from .workers import DataLoader, SyncWorker
 
 
 class SyncProgressDialog(QDialog):
-    def __init__(self, manager, parent=None):
+    def __init__(self, manager, organizer: mobase.IOrganizer, parent=None):
         super().__init__(parent)
         self._manager = manager
-        self._organizer: mobase.IOrganizer | None = None
+        self._organizer: mobase.IOrganizer = organizer
         self.setWindowTitle("同步进度")
         self.resize(500, 200)
         self.setModal(True)  # 模态窗口，阻塞父窗口交互
@@ -91,6 +91,10 @@ class SyncProgressDialog(QDialog):
             mod_interface: mobase.IModInterface = self._organizer.createMod(
                 mobase.GuessedString(name)
             )
+            if self.worker:
+                self.worker.receive_mod_path(mod_interface)
+            else:
+                raise RuntimeError("SyncWorker 未初始化，无法接收 Mod 路径")
             if mod_interface:
                 # 将结果喂回给 worker
                 self.worker.receive_mod_path(mod_interface)
@@ -208,6 +212,21 @@ class SyncTableModel(QAbstractTableModel):
                 return pixmap
 
         return None
+
+    def refresh_row(self, row: int):
+        """清除缓存并通知视图更新"""
+        item = self._data[row]
+        item._cached_pixmap1 = None
+        item._cached_pixmap2 = None
+
+        # 发送 dataChanged 信号，通知 View 重新请求该行数据
+        top_left = self.index(row, 0)
+        bottom_right = self.index(row, self.columnCount() - 1)
+        self.dataChanged.emit(
+            top_left,
+            bottom_right,
+            [Qt.ItemDataRole.DecorationRole, Qt.ItemDataRole.DisplayRole],
+        )
 
     def _load_and_scale_icon(self, path: Path | str | None) -> QPixmap:
         """从磁盘加载并缩放，如果失败返回空 Pixmap"""
@@ -502,46 +521,14 @@ class SyncUI(QWidget):
         self.loader.start()
 
     def on_data_loaded(self, data: list[ModSyncInfo]):
-        # A. 隐藏 Loading，显示表格
         self.container_stack.setCurrentIndex(1)
-
-        # B. 初始化 Model
         self.model = SyncTableModel(data)
         self.table.setModel(self.model)
 
-        # C. 重新绑定 Action 列的按钮 (逻辑从原来 display 搬过来)
-        action_col_idx = SyncTableModel._ID_TO_INDEX["action"]
+        # 遍历所有行，调用抽离的方法生成按钮
         for row in range(self.model.rowCount()):
-            item = self.model._data[row]
-            container_widget = QWidget()
-            container_layout = QHBoxLayout(container_widget)
-            container_layout.setContentsMargins(0, 0, 0, 0)
-            container_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._update_action_button(row)
 
-            btn_text = "同步"
-            btn_style = SYNC_TOOL_SYNC_BUTTON_STYLE
-            if item.status == SyncStatus.SYNCABLE:
-                btn_text = "同步"
-            elif item.status == SyncStatus.UPDATEABLE:
-                btn_text = "更新"
-                btn_style += "QPushButton { background-color: #27ae60; }"
-            elif item.status == SyncStatus.SYNCED:
-                btn_text = "重新同步"
-                btn_style += "QPushButton { background-color: #95a5a6; }"
-
-            btn = QPushButton(btn_text)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setFixedSize(75, 28)
-            btn.setStyleSheet(btn_style)
-            btn.clicked.connect(lambda checked, r=row: self.on_sync_clicked(r))
-
-            container_layout.addWidget(btn)
-            index = self.model.index(row, action_col_idx)
-            self.table.setIndexWidget(index, container_widget)
-
-        # D. 触发布局刷新 (确保列宽正确)
-        # CustomTableView 在 setModel 时已经初始化了权重，
-        # 但这里可能需要手动触发一次 resize 确保填满
         self.table.apply_stretch_layout()
 
     def _on_auto_sync_toggled(self, checked: bool):
@@ -565,6 +552,51 @@ class SyncUI(QWidget):
         tasks = [item]
 
         # 创建并显示进度弹窗
-        dlg = SyncProgressDialog(self._manager, self)
+        dlg = SyncProgressDialog(self._manager, self._organizer, self)
         dlg.start_sync(tasks, self._organizer, self.plugin_name)
-        dlg.exec()
+        # dlg.exec() 会阻塞直到窗口关闭
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            # 同步成功后，刷新该行模型
+            self.model.refresh_row(row_index)
+
+            # 同时更新该行的按钮状态（重新设置 IndexWidget）
+            self._update_action_button(row_index)
+
+    def _update_action_button(self, row: int):
+        """为指定行创建并注入操作按钮"""
+        action_col_idx = SyncTableModel._ID_TO_INDEX["action"]
+        item = self.model._data[row]
+
+        # 1. 创建容器控件
+        container_widget = QWidget()
+        container_layout = QHBoxLayout(container_widget)
+        container_layout.setContentsMargins(0, 0, 0, 0)
+        container_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        # 2. 根据状态确定文案和样式
+        btn_text = "同步"
+        btn_style = SYNC_TOOL_SYNC_BUTTON_STYLE
+
+        if item.status == SyncStatus.SYNCABLE:
+            btn_text = "同步"
+        elif item.status == SyncStatus.UPDATEABLE:
+            btn_text = "更新"
+            # 在原有样式基础上叠加绿色背景
+            btn_style += "QPushButton { background-color: #27ae60; }"
+        elif item.status == SyncStatus.SYNCED:
+            btn_text = "重新同步"
+            btn_style += "QPushButton { background-color: #95a5a6; }"
+
+        # 3. 实例化按钮
+        btn = QPushButton(btn_text)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setFixedSize(75, 28)
+        btn.setStyleSheet(btn_style)
+
+        # 使用默认参数绑定 row，避免 lambda 闭包陷阱
+        btn.clicked.connect(lambda checked, r=row: self.on_sync_clicked(r))
+
+        # 4. 注入到表格中
+        container_layout.addWidget(btn)
+        index = self.model.index(row, action_col_idx)
+        self.table.setIndexWidget(index, container_widget)
