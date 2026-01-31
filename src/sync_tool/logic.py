@@ -8,7 +8,7 @@ import mobase
 from ..game_basic import DarkestDungeonGameBasic
 from ..utils.logger import logger
 from ..utils.steam_utils import find_workshop_data, find_workshop_path
-from .data_types import ModSyncInfo, SyncStatus
+from .data_types import ModSyncInfo, ModXmlData, SyncStatus
 
 
 class SyncManager:
@@ -216,17 +216,45 @@ class SyncManager:
             current += 1
         return current
 
-    def _get_xml_data(self, xml_path: Path) -> tuple[str, str]:
+    def parse_project_xml(self, xml_path: Path) -> ModXmlData:
         if not xml_path.exists():
-            return "无名称", "无描述"
+            return ModXmlData()
         try:
-            # 仅读取我们需要的部分，不需要构建完整的 DOM 树（对于巨大的xml有帮助，但project.xml通常很小，保持现状即可）
-            # 主要优化是减少路径对象的反复创建
             tree = ET.parse(xml_path)
             root = tree.getroot()
-            # 使用 findtext 简化代码，提供默认值
             name = root.findtext("Title", default="无名称")
             desc = root.findtext("ItemDescription", default="无描述")
-            return name, desc
+
+            # Version
+            try:
+                v_major = int(root.findtext("VersionMajor", default="0"))
+                v_minor = int(root.findtext("VersionMinor", default="0"))
+                v_patch = int(root.findtext("TargetBuild", default="0"))
+            except (ValueError, TypeError):
+                v_major, v_minor, v_patch = 0, 0, 0
+            versions = (v_major, v_minor, v_patch)
+
+            # Tags
+            tags = []
+            tags_elem = root.find("Tags")
+            if tags_elem is not None:
+                for child in tags_elem:
+                    if child.text:
+                        tags.append(child.text)
+
+            # PublishedFileId
+            published_file_id = root.findtext("PublishedFileId", default="0")
+
+            return ModXmlData(
+                title=name,
+                description=desc,
+                versions=versions,
+                tags=tags,
+                published_file_id=published_file_id,
+            )
         except (ET.ParseError, OSError):
-            return "无名称", "无描述"
+            return ModXmlData()
+
+    def _get_xml_data(self, xml_path: Path) -> tuple[str, str]:
+        data = self.parse_project_xml(xml_path)
+        return data.title, data.description

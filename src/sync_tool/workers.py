@@ -1,44 +1,150 @@
 import shutil
 from pathlib import Path
 
+import mobase
 from PyQt6.QtCore import (
+    QMutex,
     QThread,
+    QWaitCondition,
     pyqtSignal,
 )
 
 from ..utils.logger import logger
+from .data_types import ModSyncInfo, SyncStatus
 from .logic import SyncManager
 
 
 class SyncWorker(QThread):
     # 信号定义
-    progress_total = pyqtSignal(int, int)  # (当前处理的文件夹序号, 文件夹总数)
-    progress_current = pyqtSignal(int, int)  # (当前文件序号, 当前文件夹文件总数)
-    status_msg = pyqtSignal(str)  # 状态栏文字
-    finished_all = pyqtSignal()  # 全部完成
-    error_occurred = pyqtSignal(str)  # 错误信息
+    progress_total: pyqtSignal = pyqtSignal(int, int)  # (当前处理的文件夹序号, 文件夹总数)
+    progress_current: pyqtSignal = pyqtSignal(int, int)  # (当前文件序号, 当前文件夹文件总数)
+    status_msg: pyqtSignal = pyqtSignal(str)  # 状态栏文字
+    finished_all: pyqtSignal = pyqtSignal()  # 全部完成
+    error_occurred: pyqtSignal = pyqtSignal(str)  # 错误信息
+    request_create_mod: pyqtSignal = pyqtSignal(str)
 
-    def __init__(self, tasks: list[tuple[Path, Path]]):
+    def __init__(
+        self,
+        tasks: list[ModSyncInfo],
+        organizer: mobase.IOrganizer,
+        plugin_name: str,
+        manager: SyncManager,
+    ):
         """
-        tasks: list of tuple (source_path: Path, dest_path: Path)
+        tasks: list of ModSyncInfo objects containing source and destination paths
+        organizer: IOrganizer instance to create mods
+        manager: SyncManager instance for logic operations
         """
         super().__init__()
         self.tasks = tasks
+        self._organizer = organizer
+        self._plugin_name = plugin_name
+        self._manager = manager
         self._is_cancelled = False
+
+        # 同步控制
+        self.mutex = QMutex()
+        self.condition = QWaitCondition()
+        self._last_created_mod: mobase.IModInterface | None = None
+
+    def receive_mod_path(self, mod: mobase.IModInterface):
+        """主线程调用此方法传递结果并唤醒子线程"""
+        self.mutex.lock()
+        self._last_created_mod = mod
+        self.condition.wakeOne()  # 唤醒正在等待的一个线程
+        self.mutex.unlock()
 
     def run(self):
         total_folders = len(self.tasks)
 
-        for i, (src, dst) in enumerate(self.tasks):
+        for i, task in enumerate(self.tasks):
+            source_status = task.status
+            task.status = SyncStatus.SYNCFAILED  # 默认失败，成功后改为SUCCESS
             if self._is_cancelled:
                 break
 
             self.progress_total.emit(i, total_folders)
 
+            # 获取源路径和目标路径
+            src = task.path1
+            dst = task.path2
+            mod_name = task.name2
+
+            if src is None or dst is None:
+                self.error_occurred.emit("源路径或目标路径为None")
+                continue
+
             # 1. 检查源路径
-            if not src.exists():
+            if not src or not src.exists():
                 self.error_occurred.emit(f"源路径不存在: {src}")
                 continue
+
+            # 使用organizer创建mod
+            if mod_name:
+                try:
+                    # 主线程创建新的mod
+                    self.mutex.lock()  # 获取锁
+                    self._last_created_mod = None
+                    self.request_create_mod.emit(mod_name)
+                    if not self.condition.wait(self.mutex, 3000000):
+                        self.error_occurred.emit("创建 Mod 超时，主线程未响应")
+                        self.mutex.unlock()
+                        continue
+                    if self._last_created_mod:
+                        # 更新dst为目标路径
+                        self._last_created_mod.setPluginSetting(
+                            self._plugin_name, "id", task.id
+                        )
+                        self._last_created_mod.setPluginSetting(
+                            self._plugin_name, "isworkshop", task.isworkshop
+                        )
+                        self._last_created_mod.setPluginSetting(
+                            self._plugin_name, "timeupdated", task.timeupdated1
+                        )
+                        if not task.isworkshop:
+                            relative_source = src.relative_to(src.parent)
+                            self._last_created_mod.setPluginSetting(
+                                self._plugin_name,
+                                "source_path",
+                                str(relative_source),
+                            )
+                        dst = Path(self._last_created_mod.absolutePath())
+                        mod_name = self._last_created_mod.name()
+
+                        # 仿照 game_darkestdungeon.py 1448-1480 应用元数据
+                        project_xml = src / "project.xml"
+                        if project_xml.exists():
+                            mod_xml_data = self._manager.parse_project_xml(project_xml)
+
+                            # set version
+                            if not self._last_created_mod.version().isValid():
+                                self._last_created_mod.setVersion(
+                                    mobase.VersionInfo(*mod_xml_data.versions)
+                                )
+
+                            # add categories
+                            if not self._last_created_mod.categories():
+                                for tag in mod_xml_data.tags:
+                                    if tag not in self._last_created_mod.categories():
+                                        self._last_created_mod.addCategory(str(tag))
+
+                            # set url
+                            if not self._last_created_mod.url() and task.isworkshop:
+                                self._last_created_mod.setUrl(
+                                    f"https://steamcommunity.com/sharedfiles/filedetails/?id={mod_xml_data.published_file_id}"
+                                )
+
+                        # 更新task的path2
+                        task.path2 = dst
+                        task.name2 = mod_name
+                        logger.info(f"创建新mod: {mod_name}, 路径: {dst}")
+                    else:
+                        self.error_occurred.emit(f"无法创建mod: {mod_name}")
+                        task.status = source_status  # 恢复原状态
+                        continue
+                except Exception as e:
+                    self.error_occurred.emit(f"创建mod出错: {str(e)}")
+                    continue
 
             try:
                 # 2. 统计文件总数（用于下方进度条）
@@ -85,6 +191,7 @@ class SyncWorker(QThread):
             except Exception as e:
                 self.error_occurred.emit(f"复制出错: {str(e)}")
                 return
+            task.status = SyncStatus.SYNCED
 
         self.progress_total.emit(total_folders, total_folders)
         self.status_msg.emit("同步完成")
@@ -96,14 +203,14 @@ class SyncWorker(QThread):
 
 class DataLoader(QThread):
     # 定义信号：任务完成时发送数据列表
-    data_loaded = pyqtSignal(list)
+    data_loaded: pyqtSignal = pyqtSignal(list)
 
     def __init__(self, manager_instance: SyncManager):
         super().__init__()
         self.tool = manager_instance
 
     def run(self):
-        # 在后台线程中调用“纯逻辑”的数据获取方法
+        # 在后台线程中调用"纯逻辑"的数据获取方法
         # 注意：这里千万不要操作任何 UI 控件（如 QLabel, QTable 等），否则会崩
         try:
             # 调用 tool 实例的方法获取数据

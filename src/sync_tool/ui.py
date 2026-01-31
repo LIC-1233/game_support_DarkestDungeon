@@ -35,8 +35,10 @@ from .workers import DataLoader, SyncWorker
 
 
 class SyncProgressDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, manager, parent=None):
         super().__init__(parent)
+        self._manager = manager
+        self._organizer: mobase.IOrganizer | None = None
         self.setWindowTitle("同步进度")
         self.resize(500, 200)
         self.setModal(True)  # 模态窗口，阻塞父窗口交互
@@ -70,9 +72,10 @@ class SyncProgressDialog(QDialog):
         self.worker = None
         self.btn_cancel.clicked.connect(self.on_cancel)
 
-    def start_sync(self, tasks):
-        self.worker = SyncWorker(tasks)
-
+    def start_sync(self, tasks, organizer: mobase.IOrganizer, plugin_name: str):
+        self.worker = SyncWorker(tasks, organizer, plugin_name, self._manager)
+        self.worker.request_create_mod.connect(self.on_request_create_mod)
+        self._organizer = organizer  # 保存引用
         # 连接信号
         self.worker.progress_total.connect(self.update_total)
         self.worker.progress_current.connect(self.update_current)
@@ -81,6 +84,20 @@ class SyncProgressDialog(QDialog):
         self.worker.error_occurred.connect(self.on_error)
 
         self.worker.start()
+
+    def on_request_create_mod(self, name):
+        """在主线程中安全执行"""
+        try:
+            mod_interface: mobase.IModInterface = self._organizer.createMod(
+                mobase.GuessedString(name)
+            )
+            if mod_interface:
+                # 将结果喂回给 worker
+                self.worker.receive_mod_path(mod_interface)
+            else:
+                self.worker.receive_mod_path(None)  # 失败也要唤醒，防止死等
+        except Exception as e:
+            self.on_error(str(e))
 
     def update_total(self, current, total):
         self.bar_total.setMaximum(total)
@@ -541,15 +558,13 @@ class SyncUI(QWidget):
         """处理同步按钮点击事件"""
         # 从模型获取数据对象
         item = self.model._data[row_index]
-        source_path = item.path1
-        target_path = item.path2
 
-        # 构造任务列表 [(src, dst)]
+        # 构造任务列表 [ModSyncInfo]
         # 虽然这里只点了一个按钮，但为了兼容未来可能的多选批量同步，
         # 我们按照列表格式传递给弹窗
-        tasks = [(source_path, target_path)]
+        tasks = [item]
 
         # 创建并显示进度弹窗
-        dlg = SyncProgressDialog(self)
-        dlg.start_sync(tasks)
+        dlg = SyncProgressDialog(self._manager, self)
+        dlg.start_sync(tasks, self._organizer, self.plugin_name)
         dlg.exec()

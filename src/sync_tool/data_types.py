@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
 
@@ -10,6 +10,15 @@ class SyncStatus(Enum):
     UPDATEABLE = auto()  # 有对应mod，需要更新
     SYNCED = auto()  # 有对应mod，已同步，无更新
     SYNCFAILED = auto()  # 同步失败
+
+
+@dataclass
+class ModXmlData:
+    title: str = "无名称"
+    description: str = "无描述"
+    versions: tuple[int, int, int] = (0, 0, 0)
+    tags: list[str] = field(default_factory=list)
+    published_file_id: str = "0"
 
 
 @dataclass
