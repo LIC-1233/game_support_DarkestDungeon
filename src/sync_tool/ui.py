@@ -453,6 +453,26 @@ class SyncUI(QWidget):
         settings_layout.addWidget(self.chk_auto_sync)
         settings_layout.addWidget(self.chk_auto_update)
         settings_layout.addStretch()  # 将勾选框推到左边
+
+        # --- 添加刷新按钮 ---
+        self.btn_refresh = QPushButton(" 刷新数据")
+        self.btn_refresh.setFixedWidth(100)
+        self.btn_refresh.setCursor(Qt.CursorShape.PointingHandCursor)
+        # 借用 SyncButton 的样式或自定义
+        self.btn_refresh.setStyleSheet("""
+            QPushButton {
+                background-color: #3498db;
+                color: white;
+                border-radius: 4px;
+                font-weight: bold;
+                padding: 5px;
+            }
+            QPushButton:hover { background-color: #2980b9; }
+        """)
+        self.btn_refresh.clicked.connect(self.refresh_data)
+
+        settings_layout.addSpacing(10)
+        settings_layout.addWidget(self.btn_refresh)
         # ===============================================
 
         # --- 核心变化区域 ---
@@ -520,8 +540,26 @@ class SyncUI(QWidget):
         self.loader.data_loaded.connect(self.on_data_loaded)
         self.loader.start()
 
+    def refresh_data(self):
+        """重新扫描数据并刷新 UI"""
+        # 1. UI 切回 Loading 状态
+        self.container_stack.setCurrentIndex(0)
+        self.btn_refresh.setEnabled(False)  # 防止重复点击
+
+        # 2. 如果当前有正在运行的 loader，确保它不会干扰新任务
+        if hasattr(self, "loader") and self.loader.isRunning():
+            self.loader.terminate()  # 强制停止旧线程
+            self.loader.wait()
+
+        # 3. 重新启动 Loader
+        self.loader = DataLoader(self._manager)
+        self.loader.data_loaded.connect(self.on_data_loaded)
+        self.loader.start()
+
     def on_data_loaded(self, data: list[ModSyncInfo]):
+        self.btn_refresh.setEnabled(True)
         self.container_stack.setCurrentIndex(1)
+
         self.model = SyncTableModel(data)
         self.table.setModel(self.model)
 
