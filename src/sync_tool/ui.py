@@ -1,0 +1,555 @@
+from pathlib import Path
+
+import mobase
+from PyQt6.QtCore import (
+    QAbstractTableModel,
+    QModelIndex,
+    Qt,
+)
+from PyQt6.QtGui import QColor, QImage, QPixmap
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QDialog,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QStackedWidget,
+    QTableView,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..config import (
+    SYNC_TOOL_CHECKBOX_STYLE,
+    SYNC_TOOL_CLOSE_BUTTON_STYLE,
+    SYNC_TOOL_SYNC_BUTTON_STYLE,
+    SYNC_TOOL_TABLE_STYLE,
+    SYNC_TOOL_WINDOW_TITLE_STYLE,
+)
+from .constants import COLUMNS, ColumnType, WidthType
+from .data_types import ModSyncInfo, SyncStatus
+from .workers import DataLoader, SyncWorker
+
+
+class SyncProgressDialog(QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("同步进度")
+        self.resize(500, 200)
+        self.setModal(True)  # 模态窗口，阻塞父窗口交互
+
+        layout = QVBoxLayout()
+
+        # 总进度（队列进度）
+        self.lbl_total = QLabel("总进度 (文件夹队列):")
+        self.bar_total = QProgressBar()
+        layout.addWidget(self.lbl_total)
+        layout.addWidget(self.bar_total)
+
+        # 当前进度（文件进度）
+        self.lbl_current = QLabel("当前任务:")
+        self.bar_current = QProgressBar()
+        layout.addWidget(self.lbl_current)
+        layout.addWidget(self.bar_current)
+
+        # 状态信息
+        self.lbl_status = QLabel("准备就绪...")
+        self.lbl_status.setStyleSheet("color: #666;")
+        layout.addWidget(self.lbl_status)
+
+        # 取消按钮
+        self.btn_cancel = QPushButton("取消")
+        layout.addWidget(self.btn_cancel)
+
+        self.setLayout(layout)
+
+        # 连接取消信号
+        self.worker = None
+        self.btn_cancel.clicked.connect(self.on_cancel)
+
+    def start_sync(self, tasks):
+        self.worker = SyncWorker(tasks)
+
+        # 连接信号
+        self.worker.progress_total.connect(self.update_total)
+        self.worker.progress_current.connect(self.update_current)
+        self.worker.status_msg.connect(self.lbl_status.setText)
+        self.worker.finished_all.connect(self.accept)  # 完成后关闭窗口
+        self.worker.error_occurred.connect(self.on_error)
+
+        self.worker.start()
+
+    def update_total(self, current, total):
+        self.bar_total.setMaximum(total)
+        self.bar_total.setValue(current)
+        self.lbl_total.setText(f"总进度 ({current}/{total}):")
+
+    def update_current(self, current, total):
+        self.bar_current.setMaximum(total)
+        self.bar_current.setValue(current)
+
+    def on_cancel(self):
+        if self.worker and self.worker.isRunning():
+            self.worker.cancel()
+            self.lbl_status.setText("正在取消...")
+            self.worker.wait()
+        self.reject()
+
+    def on_error(self, msg):
+        QMessageBox.critical(self, "错误", msg)
+        self.reject()
+
+
+class SyncTableModel(QAbstractTableModel):
+    # 定义字段映射和表头标签，包括宽度设置
+    _ID_TO_CONFIG = {c.field: c for c in COLUMNS}
+    _INDEX_TO_ID = {i: c.field for i, c in enumerate(COLUMNS)}
+    _ID_TO_INDEX = {c.field: i for i, c in enumerate(COLUMNS)}
+
+    def __init__(self, data: list[ModSyncInfo], parent=None):
+        super().__init__(parent)
+        self._data = data
+        self._headers = [col.header for col in COLUMNS]
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._data)
+
+    def columnCount(self, parent=QModelIndex()):
+        return len(COLUMNS)
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():
+            return None
+
+        row, col = index.row(), index.column()
+        item = self._data[row]
+        column = COLUMNS[col]
+        is_target_side = "2" in column.field  # 判断是否属于目标列 (MO2 侧)
+
+        if role == Qt.ItemDataRole.UserRole:
+            return item
+
+        # 特殊处理 Action 列
+        if column.col_type == ColumnType.ACTION:
+            return None  # 按钮通过 setIndexWidget 添加，此处不需要返回数据
+
+        # --- 1. 处理字体颜色 (ForegroundRole) ---
+        if role == Qt.ItemDataRole.ForegroundRole and is_target_side:
+            if item.status == SyncStatus.SYNCABLE:
+                return QColor(128, 128, 128)  # 灰色
+            elif item.status == SyncStatus.UPDATEABLE:
+                return QColor(46, 204, 113)  # 绿色 (Modern Emerald)
+            return None
+
+        # --- 2. 处理文字/显示内容 ---
+        if role == Qt.ItemDataRole.DisplayRole:
+            if column.col_type == ColumnType.ICON:
+                return ""
+            value = getattr(item, column.field)
+            if value is None:
+                # 如果是同步状态，目标侧显示占位符
+                if is_target_side and item.status == SyncStatus.SYNCABLE:
+                    return "(等待同步...)"
+                return ""
+            return str(value)
+
+        # --- 3. 处理图标 (优化核心) ---
+        elif (
+            role == Qt.ItemDataRole.DecorationRole
+            and column.col_type == ColumnType.ICON
+        ):
+            # 目标列 (右侧)
+            if is_target_side:
+                if item._cached_pixmap2:
+                    return item._cached_pixmap2
+
+                # 缓存未命中，开始加载
+                icon_path = item.icon2
+                # 如果是 Syncable 状态且没有 icon2 (通常也没有)，使用 icon1 作为灰度基底
+                if item.status == SyncStatus.SYNCABLE and not icon_path:
+                    icon_path = item.icon1
+
+                pixmap = self._load_and_scale_icon(icon_path)
+
+                # 如果需要置灰
+                if item.status == SyncStatus.SYNCABLE:
+                    pixmap = self._make_pixmap_grayscale(pixmap)
+
+                item._cached_pixmap2 = pixmap
+                return pixmap
+
+            # 源列 (左侧)
+            else:
+                if item._cached_pixmap1:
+                    return item._cached_pixmap1
+
+                pixmap = self._load_and_scale_icon(item.icon1)
+                item._cached_pixmap1 = pixmap
+                return pixmap
+
+        return None
+
+    def _load_and_scale_icon(self, path: Path | str | None) -> QPixmap:
+        """从磁盘加载并缩放，如果失败返回空 Pixmap"""
+        if not path:
+            return QPixmap()
+
+        path_obj = Path(path)
+        if not path_obj.exists():
+            return QPixmap()
+
+        pixmap = QPixmap(str(path_obj))
+        if pixmap.isNull():
+            return QPixmap()
+
+        # 统一缩放到 128x128
+        return pixmap.scaled(
+            128,
+            128,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+
+    def _make_pixmap_grayscale(self, pixmap: QPixmap) -> QPixmap:
+        """
+        使用 Qt 原生方法进行灰度转换 (比 Python 循环快 100 倍以上)
+        """
+        if pixmap.isNull():
+            return pixmap
+
+        image = pixmap.toImage()
+        # 使用 Qt 内置的灰度转换格式
+        grayscale_image = image.convertToFormat(QImage.Format.Format_Grayscale8)
+        return QPixmap.fromImage(grayscale_image)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if (
+            role == Qt.ItemDataRole.DisplayRole
+            and orientation == Qt.Orientation.Horizontal
+        ):
+            return self._headers[section]
+        return None
+
+    def flags(self, index):
+        return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+
+
+class CustomTableView(QTableView):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        # 记录每列的当前权重（如果是 stretch 类型）
+        self.current_weights = {}
+        self._lock_resize = False
+
+        # 必须先设置 model 才能初始化，这里逻辑在 setModel 后调用
+        header = self.horizontalHeader()
+        assert header is not None
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.sectionResized.connect(self.on_section_resized)
+
+    def setModel(self, model):
+        super().setModel(model)
+        if model:
+            self.init_weights()
+
+    def init_weights(self):
+        """从模型配置中初始化原始权重"""
+        total_w = 0
+        for column in COLUMNS:
+            if column.width_type == WidthType.STRETCH:
+                total_w += column.weight
+
+        for i, column in enumerate(COLUMNS):
+            if column.width_type == WidthType.STRETCH:
+                if total_w > 0:
+                    self.current_weights[i] = column.weight / total_w
+                else:
+                    self.current_weights[i] = 0
+
+    def on_section_resized(self, index: int, old_size, new_size):
+        """核心逻辑：用户拖动时，邻近列补偿，并更新权重"""
+        model = self.model()
+        if self._lock_resize or not model:
+            return
+
+        column = COLUMNS[index]
+        if column.width_type == WidthType.FIXED:
+            # 如果是固定列，不允许用户改变宽度（强行回弹）
+            self._lock_resize = True
+            self.setColumnWidth(index, column.default_width)
+            self._lock_resize = False
+            return
+
+        # 计算宽度增量
+        delta = new_size - old_size
+
+        # 寻找右侧第一个 stretch 列进行补偿
+        target_idx = -1
+        for i in range(index + 1, model.columnCount()):
+            if COLUMNS[i].width_type == WidthType.STRETCH:
+                target_idx = i
+                break
+
+        if target_idx != -1:
+            self._lock_resize = True
+            target_new_w = self.columnWidth(target_idx) - delta
+            min_w = COLUMNS[target_idx].min_width
+
+            if target_new_w > min_w:
+                self.setColumnWidth(target_idx, target_new_w)
+            else:
+                # 右侧列不够扣了，限制当前列的增长
+                adjusted_new_w = old_size + (self.columnWidth(target_idx) - min_w)
+                self.setColumnWidth(index, adjusted_new_w)
+                self.setColumnWidth(target_idx, min_w)
+            self._lock_resize = False
+
+        # 拖动完成后，必须根据当前像素宽度更新权重，否则下一次 resizeEvent 会重置比例
+        self.update_weights_from_actual_widths()
+
+    def update_weights_from_actual_widths(self):
+        """根据当前像素占比，反推权重"""
+        stretch_indices = [
+            i for i in range(len(COLUMNS)) if COLUMNS[i].width_type == WidthType.STRETCH
+        ]
+        total_stretch_px = sum(self.columnWidth(i) for i in stretch_indices)
+
+        if total_stretch_px > 0:
+            for i in stretch_indices:
+                self.current_weights[i] = self.columnWidth(i) / total_stretch_px
+
+    def resizeEvent(self, e):
+        """窗口缩放时，应用 current_weights"""
+        super().resizeEvent(e)
+        self.apply_stretch_layout()
+
+    def apply_stretch_layout(self):
+        viewport = self.viewport()
+        if not self.model() or not self.current_weights or not viewport:
+            return
+
+        self._lock_resize = True
+        total_width = viewport.width()
+
+        # 计算固定列占用的空间
+        fixed_sum = 0
+        stretch_indices: list[int] = []
+        for i, info in enumerate(COLUMNS):
+            if info.width_type == WidthType.FIXED:
+                self.setColumnWidth(i, info.default_width)
+                fixed_sum += info.default_width
+            else:
+                stretch_indices.append(i)
+
+        # 分配剩余空间
+        available_w = total_width - fixed_sum
+        if available_w > 0:
+            used_w = 0
+            for i in stretch_indices[:-1]:  # 最后一列前
+                w = int(available_w * self.current_weights[i])
+                min_w = COLUMNS[i].min_width
+                final_w = max(w, min_w)
+                self.setColumnWidth(i, final_w)
+                used_w += final_w
+
+            # 最后一列填满余缺，防止精度丢失出现缝隙
+            if stretch_indices:
+                last_idx = stretch_indices[-1]
+                self.setColumnWidth(last_idx, max(0, available_w - used_w))
+
+        self._lock_resize = False
+
+
+class SyncUI(QWidget):
+    def __init__(
+        self, organizer: mobase.IOrganizer, plugin_name: str, manager, parent=None
+    ):
+        super().__init__(parent=parent)
+        self._organizer = organizer
+        self.plugin_name = plugin_name
+        self._manager = manager
+        self.setWindowTitle("DD Mod Sync Tool")  # 标题简洁一点
+        self.resize(1200, 700)  # 稍微大一点
+
+        # --- 布局初始化 ---
+        layout = QVBoxLayout()
+        # 设置整体边距，不要紧贴窗口边缘
+        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(15)
+
+        # 标题 (保持不变)
+        title_label = QLabel("Darkest Dungeon Mod Sync")
+        title_label.setStyleSheet(SYNC_TOOL_WINDOW_TITLE_STYLE)
+
+        # ===============================================
+        # 设置区域 (Auto Sync & Auto Update)
+        # ===============================================
+        settings_layout = QHBoxLayout()
+        settings_layout.setSpacing(20)  # 两个勾选框之间的间距
+
+        # 1. 创建勾选框
+        self.chk_auto_sync = QCheckBox("开启Mod自动同步 (Auto Sync)")
+        self.chk_auto_update = QCheckBox("开启Mod自动更新 (Auto Update)")
+
+        # 2. 勾选框样式
+        self.chk_auto_sync.setStyleSheet(SYNC_TOOL_CHECKBOX_STYLE)
+        self.chk_auto_update.setStyleSheet(SYNC_TOOL_CHECKBOX_STYLE)
+        self.chk_auto_sync.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.chk_auto_update.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        # 3. 读取 MO2 当前设置并初始化状态
+        init_sync = self._organizer.pluginSetting(self.plugin_name, "auto_sync_enabled")
+        init_update = self._organizer.pluginSetting(
+            self.plugin_name, "auto_update_enabled"
+        )
+
+        self.chk_auto_sync.setChecked(bool(init_sync))
+        self.chk_auto_update.setChecked(bool(init_update))
+
+        # 4. 绑定信号 (状态改变 -> 写回设置)
+        self.chk_auto_sync.toggled.connect(self._on_auto_sync_toggled)
+        self.chk_auto_update.toggled.connect(self._on_auto_update_toggled)
+
+        # 5. 添加到布局
+        settings_layout.addWidget(self.chk_auto_sync)
+        settings_layout.addWidget(self.chk_auto_update)
+        settings_layout.addStretch()  # 将勾选框推到左边
+        # ===============================================
+
+        # --- 核心变化区域 ---
+
+        # A. 创建一个 Loading 标签 (默认显示)
+        self.container_stack = QStackedWidget()
+        self.loading_label = QLabel("正在扫描 Mod 数据，请稍候...", self)
+        self.loading_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.loading_label.setStyleSheet("font-size: 16px; color: #666;")
+
+        # 创建自定义表格视图和模型
+        self.table = CustomTableView()
+        # 暂时不设置 Model，因为数据还没来
+
+        # --- 样式美化核心区域 ---
+
+        # 1. 表格与表头样式 (Modern Flat Style)
+        self.table.setShowGrid(False)  # 去除默认网格
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
+
+        # 定义现代风格的 QSS
+
+        self.table.setStyleSheet(SYNC_TOOL_TABLE_STYLE)
+
+        # 设置表头行为
+        header = self.table.horizontalHeader()
+        assert header is not None
+        header.setSectionsMovable(True)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setDefaultAlignment(
+            Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
+        )  # 表头左对齐
+        header.setFixedHeight(40)  # 表头高度
+
+        # 设置垂直表头（行号）不可见，更简洁
+        vertical_header = self.table.verticalHeader()
+        assert vertical_header is not None
+        vertical_header.setVisible(False)
+        # 增加行高，给内容呼吸空间
+        vertical_header.setDefaultSectionSize(128)
+
+        # 底部按钮 (保持不变)
+        btn_layout = QHBoxLayout()
+        btn_layout.addStretch()
+        btn_close = QPushButton("关闭窗口")
+        btn_close.setFixedSize(100, 36)
+        btn_close.setStyleSheet(SYNC_TOOL_CLOSE_BUTTON_STYLE)
+        btn_close.clicked.connect(self.close)
+        btn_layout.addWidget(btn_close)
+
+        self.container_stack.addWidget(self.loading_label)  # 索引 0
+        self.container_stack.addWidget(self.table)  # 索引 1
+        layout.addWidget(title_label)
+        layout.addLayout(settings_layout)
+        layout.addWidget(self.container_stack)
+        layout.addLayout(btn_layout)
+
+        self.setLayout(layout)
+
+        # --- 启动后台线程 ---
+        # 必须保存为 self 属性，否则局部变量会被垃圾回收导致线程中断
+        self.loader = DataLoader(self._manager)
+        self.loader.data_loaded.connect(self.on_data_loaded)
+        self.loader.start()
+
+    def on_data_loaded(self, data: list[ModSyncInfo]):
+        # A. 隐藏 Loading，显示表格
+        self.container_stack.setCurrentIndex(1)
+
+        # B. 初始化 Model
+        self.model = SyncTableModel(data)
+        self.table.setModel(self.model)
+
+        # C. 重新绑定 Action 列的按钮 (逻辑从原来 display 搬过来)
+        action_col_idx = SyncTableModel._ID_TO_INDEX["action"]
+        for row in range(self.model.rowCount()):
+            item = self.model._data[row]
+            container_widget = QWidget()
+            container_layout = QHBoxLayout(container_widget)
+            container_layout.setContentsMargins(0, 0, 0, 0)
+            container_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+            btn_text = "同步"
+            btn_style = SYNC_TOOL_SYNC_BUTTON_STYLE
+            if item.status == SyncStatus.SYNCABLE:
+                btn_text = "同步"
+            elif item.status == SyncStatus.UPDATEABLE:
+                btn_text = "更新"
+                btn_style += "QPushButton { background-color: #27ae60; }"
+            elif item.status == SyncStatus.SYNCED:
+                btn_text = "重新同步"
+                btn_style += "QPushButton { background-color: #95a5a6; }"
+
+            btn = QPushButton(btn_text)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedSize(75, 28)
+            btn.setStyleSheet(btn_style)
+            btn.clicked.connect(lambda checked, r=row: self.on_sync_clicked(r))
+
+            container_layout.addWidget(btn)
+            index = self.model.index(row, action_col_idx)
+            self.table.setIndexWidget(index, container_widget)
+
+        # D. 触发布局刷新 (确保列宽正确)
+        # CustomTableView 在 setModel 时已经初始化了权重，
+        # 但这里可能需要手动触发一次 resize 确保填满
+        self.table.apply_stretch_layout()
+
+    def _on_auto_sync_toggled(self, checked: bool):
+        """当自动同步勾选框状态改变时触发"""
+        self._organizer.setPluginSetting(self.plugin_name, "auto_sync_enabled", checked)
+
+    def _on_auto_update_toggled(self, checked: bool):
+        """当自动更新勾选框状态改变时触发"""
+        self._organizer.setPluginSetting(
+            self.plugin_name, "auto_update_enabled", checked
+        )
+
+    def on_sync_clicked(self, row_index: int):
+        """处理同步按钮点击事件"""
+        # 从模型获取数据对象
+        item = self.model._data[row_index]
+        source_path = item.path1
+        target_path = item.path2
+
+        # 构造任务列表 [(src, dst)]
+        # 虽然这里只点了一个按钮，但为了兼容未来可能的多选批量同步，
+        # 我们按照列表格式传递给弹窗
+        tasks = [(source_path, target_path)]
+
+        # 创建并显示进度弹窗
+        dlg = SyncProgressDialog(self)
+        dlg.start_sync(tasks)
+        dlg.exec()

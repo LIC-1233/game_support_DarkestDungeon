@@ -9,7 +9,7 @@ from pathlib import Path
 import mobase
 
 from .src.game import DarkestDungeonGame
-from .src.sync_tool import DarkestDungeonModSyncTool
+from .src.sync_tool.plugin import DarkestDungeonModSyncTool
 from .src.utils.logger import set_debug_level
 
 # 读取并持久化配置文件
