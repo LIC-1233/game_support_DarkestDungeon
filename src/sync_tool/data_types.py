@@ -14,6 +14,7 @@ class PostLoadAction(Enum):
 class SyncStatus(Enum):
     SYNCABLE = auto()  # 没有对应mod，需要同步
     UPDATEABLE = auto()  # 有对应mod，需要更新
+    OUTDATED = auto()  # 有对应mod，但是是v1版本
     SYNCED = auto()  # 有对应mod，已同步，无更新
     SYNCFAILED = auto()  # 同步失败
 
@@ -28,35 +29,52 @@ class ModXmlData:
 
 
 @dataclass
-class ModSyncInfo:
+class MoModInfo:
+    path: Path
+    id: str | None = None
+    name: str | None = None
+    icon: Path | None = None
+    describe: str | None = None
+    source_path: Path | None = None
+    timeupdated: int | None = None
+    isworkshop: bool | None = None
+    legacy_id: str | None = None
+    legacy_icon: Path | None = None
+    legacy_manifest: str | None = None
+    legacy_isworkshop: bool | None = None
+
+
+@dataclass
+class SourceModInfo:
+    path: Path
+    id: str | None = None
+    name: str | None = None
+    icon: Path | None = None
+    description: str | None = None
+    timeupdated: int | None = None
+    legacy_id: str | None = None
+
+
+@dataclass
+class ModSyncInfo2:
     id: str
-    icon1: Path | None = None
-    name1: str | None = ""
-    describe1: str | None = ""
-    path1: Path | None = None
-    timeupdated1: int | None = None
-    icon2: Path | None = None
-    name2: str | None = ""
-    describe2: str | None = ""
-    path2: Path | None = None
-    timeupdated2: int | None = None
-    isworkshop: bool = False
-    status: SyncStatus = SyncStatus.SYNCED
+    mo_info: MoModInfo
+    status: SyncStatus
+    source_info: SourceModInfo | None = None
     _cached_pixmap1: QPixmap | None = None  # 缓存源图标
     _cached_pixmap2: QPixmap | None = None  # 缓存目标图标
-    _cached_pixmap2_gray: QPixmap | None = None  # 缓存目标图标（置灰状态）
 
     def update(self, **kwargs):
         for key, value in kwargs.items():
             if hasattr(self, key):
                 setattr(self, key, value)
                 # 如果路径改变了，清空缓存以便重新加载
-                if key in ["icon1", "icon2", "status"]:
-                    if key == "icon1":
+                if key in ["source_info", "mo_info", "status"]:
+                    if key == "source_info":
                         self._cached_pixmap1 = None
-                    if key == "icon2":
+                    if key == "mo_info":
                         self._cached_pixmap2 = None
                     if key == "status":
                         self._cached_pixmap2_gray = None
             else:
-                raise AttributeError(f"ModSyncInfo 没有属性: {key}")
+                raise AttributeError(f"ModSyncInfo2 没有属性: {key}")

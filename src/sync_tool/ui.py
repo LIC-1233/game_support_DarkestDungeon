@@ -1,4 +1,3 @@
-from collections.abc import Callable
 from pathlib import Path
 
 import mobase
@@ -32,7 +31,7 @@ from ..config import (
 )
 from ..utils.logger import logger
 from .constants import COLUMNS, ColumnType, WidthType
-from .data_types import ModSyncInfo, PostLoadAction, SyncStatus
+from .data_types import ModSyncInfo2, PostLoadAction, SyncStatus
 from .workers import DataLoader, SyncWorker
 
 
@@ -132,7 +131,7 @@ class SyncTableModel(QAbstractTableModel):
     _INDEX_TO_ID = {i: c.field for i, c in enumerate(COLUMNS)}
     _ID_TO_INDEX = {c.field: i for i, c in enumerate(COLUMNS)}
 
-    def __init__(self, data: list[ModSyncInfo], parent=None):
+    def __init__(self, data: list[ModSyncInfo2], parent=None):
         super().__init__(parent)
         self._data = data
         self._headers = [col.header for col in COLUMNS]
@@ -171,7 +170,7 @@ class SyncTableModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.DisplayRole:
             if column.col_type == ColumnType.ICON:
                 return ""
-            value = getattr(item, column.field)
+            value = column.value_getter(item)
             if value is None:
                 # 如果是同步状态，目标侧显示占位符
                 if is_target_side and item.status == SyncStatus.SYNCABLE:
@@ -190,11 +189,8 @@ class SyncTableModel(QAbstractTableModel):
                     return item._cached_pixmap2
 
                 # 缓存未命中，开始加载
-                icon_path = item.icon2
-                # 如果是 Syncable 状态且没有 icon2 (通常也没有)，使用 icon1 作为灰度基底
-                if item.status == SyncStatus.SYNCABLE and not icon_path:
-                    icon_path = item.icon1
 
+                icon_path = column.value_getter(item)
                 pixmap = self._load_and_scale_icon(icon_path)
 
                 # 如果需要置灰
@@ -209,7 +205,9 @@ class SyncTableModel(QAbstractTableModel):
                 if item._cached_pixmap1:
                     return item._cached_pixmap1
 
-                pixmap = self._load_and_scale_icon(item.icon1)
+                if not item.source_info:
+                    return QPixmap()
+                pixmap = self._load_and_scale_icon(item.source_info.icon)
                 item._cached_pixmap1 = pixmap
                 return pixmap
 
@@ -616,7 +614,7 @@ class SyncUI(QWidget):
         self.loader.data_loaded.connect(self.on_data_loaded)
         self.loader.start()
 
-    def on_data_loaded(self, data: list[ModSyncInfo]):
+    def on_data_loaded(self, data: list[ModSyncInfo2]):
         self.btn_refresh.setEnabled(True)
         self.btn_sync_all.setEnabled(True)
         self.btn_update_all.setEnabled(True)
@@ -634,10 +632,12 @@ class SyncUI(QWidget):
         # 根据状态执行后续操作
         if self._pending_action == PostLoadAction.SYNC_ALL:
             self._process_pending_sync(data)
+            self._organizer.refresh()
         elif self._pending_action == PostLoadAction.UPDATE_ALL:
             self._process_pending_update(data)
+            self._organizer.refresh()
 
-    def _process_pending_sync(self, data: list[ModSyncInfo]):
+    def _process_pending_sync(self, data: list[ModSyncInfo2]):
         syncable_tasks = [item for item in data if item.status == SyncStatus.SYNCABLE]
         logger.debug(f"Found {len(syncable_tasks)} syncable tasks")
         if syncable_tasks:
@@ -645,7 +645,7 @@ class SyncUI(QWidget):
         else:
             QMessageBox.information(self, "提示", "没有发现需要同步的 Mod。")
 
-    def _process_pending_update(self, data: list[ModSyncInfo]):
+    def _process_pending_update(self, data: list[ModSyncInfo2]):
         updateable_tasks = [
             item for item in data if item.status == SyncStatus.UPDATEABLE
         ]
@@ -655,7 +655,7 @@ class SyncUI(QWidget):
         else:
             QMessageBox.information(self, "提示", "没有发现需要更新的 Mod。")
 
-    def _execute_batch_tasks(self, tasks: list[ModSyncInfo]):
+    def _execute_batch_tasks(self, tasks: list[ModSyncInfo2]):
         """内部通用方法：调用进度弹窗执行批量任务"""
         if not tasks:
             return
@@ -688,7 +688,7 @@ class SyncUI(QWidget):
         # 从模型获取数据对象
         item = self.model._data[row_index]
 
-        # 构造任务列表 [ModSyncInfo]
+        # 构造任务列表 [ModSyncInfo2]
         # 虽然这里只点了一个按钮，但为了兼容未来可能的多选批量同步，
         # 我们按照列表格式传递给弹窗
         tasks = [item]
@@ -703,6 +703,9 @@ class SyncUI(QWidget):
 
             # 同时更新该行的按钮状态（重新设置 IndexWidget）
             self._update_action_button(row_index)
+
+            # 刷新 Mod 管理器视图
+            self._organizer.refresh()
 
     def _update_action_button(self, row: int):
         """为指定行创建并注入操作按钮"""

@@ -5,7 +5,7 @@ import mobase
 from PyQt6.QtCore import QMutex, QMutexLocker, QThread, QWaitCondition, pyqtSignal
 
 from ..utils.logger import logger
-from .data_types import ModSyncInfo, SyncStatus
+from .data_types import ModSyncInfo2, SyncStatus
 from .logic import SyncManager
 
 
@@ -24,7 +24,7 @@ class SyncWorker(QThread):
 
     def __init__(
         self,
-        tasks: list[ModSyncInfo],
+        tasks: list[ModSyncInfo2],
         organizer: mobase.IOrganizer,
         plugin_name: str,
         manager: SyncManager,
@@ -66,10 +66,14 @@ class SyncWorker(QThread):
 
             self.progress_total.emit(i, total_folders)
 
+            if task.source_info is None or task.mo_info is None:
+                self.error_occurred.emit(f"任务信息不完整，跳过 ID: {task.id}")
+                continue
+
             # 获取源路径和目标路径
-            src = task.path1
-            dst = task.path2
-            mod_name = task.name2
+            src = task.source_info.path
+            dst = task.mo_info.path
+            mod_name = task.mo_info.name
 
             if src is None or dst is None:
                 self.error_occurred.emit("源路径或目标路径为None")
@@ -92,22 +96,26 @@ class SyncWorker(QThread):
                         continue
                     if self._last_created_mod:
                         # 更新dst为目标路径
-                        self._last_created_mod.setPluginSetting(
-                            self._plugin_name, "id", task.id
-                        )
-                        self._last_created_mod.setPluginSetting(
-                            self._plugin_name, "isworkshop", task.isworkshop
-                        )
-                        self._last_created_mod.setPluginSetting(
-                            self._plugin_name, "timeupdated", task.timeupdated1
-                        )
-                        if not task.isworkshop:
-                            relative_source = src.relative_to(src.parent)
+                        id = task.mo_info.id
+                        isworkshop = id is not None
+                        timeupdated = task.mo_info.timeupdated or 0
+                        source_path_prefix = "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
+                        source_path = source_path_prefix + task.source_info.path.name
+
+                        if id:
                             self._last_created_mod.setPluginSetting(
-                                self._plugin_name,
-                                "source_path",
-                                str(relative_source),
+                                self._plugin_name, "id", id
                             )
+                        self._last_created_mod.setPluginSetting(
+                            self._plugin_name, "isworkshop", isworkshop
+                        )
+                        self._last_created_mod.setPluginSetting(
+                            self._plugin_name, "timeupdated", timeupdated
+                        )
+                        self._last_created_mod.setPluginSetting(
+                            self._plugin_name, "source_path", source_path
+                        )
+
                         dst = Path(self._last_created_mod.absolutePath())
                         mod_name = self._last_created_mod.name()
 
@@ -129,14 +137,14 @@ class SyncWorker(QThread):
                                         self._last_created_mod.addCategory(str(tag))
 
                             # set url
-                            if not self._last_created_mod.url() and task.isworkshop:
+                            if not self._last_created_mod.url() and isworkshop:
                                 self._last_created_mod.setUrl(
                                     f"https://steamcommunity.com/sharedfiles/filedetails/?id={mod_xml_data.published_file_id}"
                                 )
 
                         # 更新task的path2
-                        task.path2 = dst
-                        task.name2 = mod_name
+                        task.mo_info.path = dst
+                        task.mo_info.name = mod_name
                         logger.info(f"创建新mod: {mod_name}, 路径: {dst}")
                     else:
                         self.error_occurred.emit(f"无法创建mod: {mod_name}")

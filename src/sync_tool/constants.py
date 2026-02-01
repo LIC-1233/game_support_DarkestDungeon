@@ -1,5 +1,8 @@
 from dataclasses import dataclass
 from enum import Enum, auto
+from typing import Any, Callable
+
+from .data_types import ModSyncInfo2
 
 
 class ColumnType(Enum):
@@ -19,6 +22,7 @@ class ColumnDefinition:
     field: str
     header: str
     col_type: ColumnType
+    value_getter: Callable[[ModSyncInfo2], Any]
     width_type: WidthType = WidthType.STRETCH  # "fixed" or "stretch"
     default_width: int = 100
     min_width: int = 60
@@ -26,22 +30,75 @@ class ColumnDefinition:
 
 
 COLUMNS = [
-    ColumnDefinition("id", "ID", ColumnType.TEXT, WidthType.FIXED, 90),
-    ColumnDefinition("icon1", "源图标", ColumnType.ICON, WidthType.FIXED, 140),
-    ColumnDefinition("name1", "源名称", ColumnType.TEXT, WidthType.STRETCH),
+    ColumnDefinition("id", "ID", ColumnType.TEXT, lambda m: m.id, WidthType.FIXED, 90),
     ColumnDefinition(
-        "describe1", "源描述", ColumnType.TEXT, WidthType.STRETCH, weight=1.25
+        "icon1",
+        "源图标",
+        ColumnType.ICON,
+        lambda m: m.source_info.icon if m.source_info else None,
+        WidthType.FIXED,
+        140,
     ),
     ColumnDefinition(
-        "path1", "源路径", ColumnType.PATH, WidthType.STRETCH, weight=1.67
-    ),
-    ColumnDefinition("action", "操作", ColumnType.ACTION, WidthType.FIXED, 95),
-    ColumnDefinition("icon2", "目标图标", ColumnType.ICON, WidthType.FIXED, 140),
-    ColumnDefinition("name2", "目标名称", ColumnType.TEXT, WidthType.STRETCH),
-    ColumnDefinition(
-        "describe2", "目标描述", ColumnType.TEXT, WidthType.STRETCH, weight=1.25
+        "name1",
+        "源名称",
+        ColumnType.TEXT,
+        lambda m: m.source_info.name if m.source_info else None,
+        WidthType.STRETCH,
     ),
     ColumnDefinition(
-        "path2", "目标路径", ColumnType.PATH, WidthType.STRETCH, weight=1.67
+        "describe1",
+        "源描述",
+        ColumnType.TEXT,
+        lambda m: m.source_info.description if m.source_info else None,
+        WidthType.STRETCH,
+        weight=1.25,
+    ),
+    ColumnDefinition(
+        "path1",
+        "源路径",
+        ColumnType.PATH,
+        lambda m: m.source_info.path if m.source_info else None,
+        WidthType.STRETCH,
+        weight=1.67,
+    ),
+    ColumnDefinition(
+        "action",
+        "操作",
+        ColumnType.ACTION,
+        lambda m: None,
+        WidthType.FIXED,
+        95,
+    ),
+    ColumnDefinition(
+        "icon2",
+        "目标图标",
+        ColumnType.ICON,
+        lambda m: m.mo_info.icon if m.mo_info else None,
+        WidthType.FIXED,
+        140,
+    ),
+    ColumnDefinition(
+        "name2",
+        "目标名称",
+        ColumnType.TEXT,
+        lambda m: m.mo_info.name if m.mo_info else None,
+        WidthType.STRETCH,
+    ),
+    ColumnDefinition(
+        "describe2",
+        "目标描述",
+        ColumnType.TEXT,
+        lambda m: m.mo_info.describe if m.mo_info else None,
+        WidthType.STRETCH,
+        weight=1.25,
+    ),
+    ColumnDefinition(
+        "path2",
+        "目标路径",
+        ColumnType.PATH,
+        lambda m: m.mo_info.path if m.mo_info else None,
+        WidthType.STRETCH,
+        weight=1.67,
     ),
 ]

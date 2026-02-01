@@ -8,7 +8,13 @@ import mobase
 from ..game_basic import DarkestDungeonGameBasic
 from ..utils.logger import logger
 from ..utils.steam_utils import find_workshop_data, find_workshop_path
-from .data_types import ModSyncInfo, ModXmlData, SyncStatus
+from .data_types import (
+    ModSyncInfo2,
+    ModXmlData,
+    MoModInfo,
+    SourceModInfo,
+    SyncStatus,
+)
 
 
 class SyncManager:
@@ -16,176 +22,371 @@ class SyncManager:
         self._organizer = organizer
         self.plugin_name = plugin_name
         self.game_path = game_path
+        self.mods_root = Path(self._organizer.modsPath())
+        self.local_mods_path = self.game_path / "mods"
+        self.workshop_path = None
+        workshop_path = find_workshop_path().get(DarkestDungeonGameBasic.GameSteamId)
+        if workshop_path:
+            self.workshop_path = workshop_path.resolve()
 
-    def scan_all_mods(self) -> list[ModSyncInfo]:
-        mod_status_map: dict[str, ModSyncInfo] = {}
-        mod_status_map = self.get_mo_mods(mod_status_map)
-        mod_status_map = self.get_workshop_mods(mod_status_map)
-        mod_status_map = self.get_local_mods(mod_status_map)
-        mod_status_map = self.refine_status(mod_status_map)
-        return [i for i in mod_status_map.values()]
+    def scan_all_mods(self) -> list[ModSyncInfo2]:
+        mo_data = self._scan_mo_mods()
+        local_data = self._scan_local_mods()
+        workshop_data = self._scan_workshop_mods()
+        mod_status_map = self._finalize_sync_status(mo_data, local_data, workshop_data)
+        return mod_status_map
 
-    def get_mo_mods(
-        self, mod_status_map: dict[str, ModSyncInfo]
-    ) -> dict[str, ModSyncInfo]:
+    def _scan_mo_mods(self) -> list[MoModInfo]:
+        mo_mods: list[MoModInfo] = []
         mod_list = self._organizer.modList()
+
         for mod_name in mod_list.allMods():
             if mod_name == "Overwrite":
                 continue
-            mod = mod_list.getMod(mod_name)
-            mod_path = Path(mod.absolutePath())
+
+            mod_interface: mobase.IModInterface = mod_list.getMod(mod_name)
+            mod_path = Path(mod_interface.absolutePath())
+
+            # legacy 信息
+            legacy_isworkshop: bool | None = None
+            legacy_id: str | None = None
+            legacy_icon: Path | None = None
+            legacy_manifest: str | None = None
+
+            legacy_xml_files = list(mod_path.glob("project_file/*.xml"))
+            legacy_manifest_files = list(mod_path.glob("project_file/*.manifest"))
+            legacy_icon_files = list(mod_path.glob("preview_file/*.png"))
+
+            if legacy_xml_files:
+                legacy_xml_file_name = legacy_xml_files[0].name
+                legacy_id = legacy_xml_file_name[0:-4]  # 去掉前缀和后缀
+
+            if legacy_manifest_files:
+                legacy_manifest_file = legacy_manifest_files[0]
+                legacy_manifest_file_name = legacy_manifest_file.name
+                w_or_l = legacy_manifest_file_name[0]
+                if w_or_l == "w":
+                    legacy_isworkshop = True
+                elif w_or_l == "l":
+                    legacy_isworkshop = False
+                else:
+                    logger.warning(
+                        f"无法识别旧版 Mod {mod_name} 的 manifest 文件名格式: {legacy_manifest_file_name}"
+                    )
+                if legacy_id != legacy_manifest_file_name[1:-9]:
+                    logger.warning(
+                        f"旧版 Mod {mod_name} 的 xml 和 manifest 文件 ID 不匹配: {legacy_id} vs {legacy_manifest_file_name[1:-9]}"
+                    )
+                legacy_manifest = legacy_manifest_file.read_text(encoding="utf-8")
+
+            if legacy_icon_files:
+                legacy_icon = legacy_icon_files[0]
+
+            # 非legacy 信息
             mod_icon_path = mod_path / "preview_icon.png.mohidden"
             mod_xml_path = mod_path / "project.xml.mohidden"
 
-            mod_id = str(mod.pluginSetting(self.plugin_name, "id"))
-            mod_timeupdated = str(mod.pluginSetting(self.plugin_name, "timeupdated"))
-            _, mod_describe = self._get_xml_data(mod_xml_path)
-            mod_isworkshop = mod.pluginSetting(self.plugin_name, "isworkshop")
-            mod_icon = None
-            if mod_icon_path.exists():
-                mod_icon = mod_icon_path
+            mod_id = None
+            mod_timeupdated = None
+            mod_isworkshop = None
+            mod_describe = None
+            mod_source_path = None
+            mod_icon = mod_icon_path if mod_icon_path.exists() else None
+            mod_xml = mod_xml_path if mod_xml_path.exists() else None
 
-            if mod_id in mod_status_map:
-                status = mod_status_map[mod_id]
-            else:
-                status = ModSyncInfo(id=mod_id)
-                mod_status_map[mod_id] = status
-
-            status.update(
-                icon2=mod_icon,
-                name2=mod_name,
-                describe2=mod_describe,
-                path2=mod_path,
-                timeupdated2=mod_timeupdated,
-                isworkshop=mod_isworkshop,
+            plugin_id = mod_interface.pluginSetting(self.plugin_name, "id")
+            plugin_source_path = mod_interface.pluginSetting(
+                self.plugin_name, "source_path"
             )
-            if mod_isworkshop is False or mod_isworkshop == "false":
-                source_path = mod.pluginSetting(self.plugin_name, "source_path")
-                if source_path:
-                    assert type(source_path) is str
-                    status.path1 = self.game_path / "mods" / source_path
-        logger.debug(f"get {len(mod_status_map)} mo managed mods")
-        return mod_status_map
+            plugin_timeupdated = mod_interface.pluginSetting(
+                self.plugin_name, "timeupdated"
+            )
+            plugin_isworkshop = mod_interface.pluginSetting(
+                self.plugin_name, "isworkshop"
+            )
 
-    def get_local_mods(
-        self, mod_status_map: dict[str, ModSyncInfo]
-    ) -> dict[str, ModSyncInfo]:
-        mods_path = self.game_path / "mods"
-        if not mods_path.exists():
-            return mod_status_map
+            if plugin_id:
+                mod_id = str(plugin_id)
+            if plugin_timeupdated:
+                mod_timeupdated = int(str(plugin_timeupdated))
+            if plugin_source_path:
+                assert type(plugin_source_path) is str
+                if plugin_source_path.find("%WORKSHOP%") != -1 and self.workshop_path:
+                    plugin_source_path = plugin_source_path.replace(
+                        "%WORKSHOP%",
+                        str(self.workshop_path),
+                    )
+                if plugin_source_path.find("%LOCAL%") != -1:
+                    plugin_source_path = plugin_source_path.replace(
+                        "%LOCAL%",
+                        str(self.local_mods_path),
+                    )
+                mod_source_path = Path(plugin_source_path)
+            if plugin_isworkshop is not None:
+                mod_isworkshop = (
+                    plugin_isworkshop is False or plugin_isworkshop == "false"
+                )
+
+            if mod_xml and mod_xml.exists():
+                _, mod_describe = self._get_xml_data(mod_xml)
+
+            mo_mods.append(
+                MoModInfo(
+                    id=mod_id,
+                    name=mod_name,
+                    icon=mod_icon,
+                    path=mod_path,
+                    describe=mod_describe,
+                    source_path=mod_source_path,
+                    timeupdated=mod_timeupdated,
+                    isworkshop=mod_isworkshop,
+                    legacy_id=legacy_id,
+                    legacy_icon=legacy_icon,
+                    legacy_manifest=legacy_manifest,
+                    legacy_isworkshop=legacy_isworkshop,
+                )
+            )
+        return mo_mods
+
+    def _scan_local_mods(self) -> list[SourceModInfo]:
+        local_mods: list[SourceModInfo] = []
+        if not self.local_mods_path.exists():
+            return local_mods
+
+        with os.scandir(self.local_mods_path) as it:
+            for entry in it:
+                if not entry.is_dir() or entry.name == "!!MOD":
+                    continue
+
+                xml_path = Path(entry.path) / "project.xml"
+                if not xml_path.exists():
+                    continue
+
+                mod_path = Path(entry.path).resolve()
+                mod_name, describe = self._get_xml_data(xml_path)
+                icon_path = mod_path / "preview_icon.png"
+                icon_path = icon_path if icon_path.exists() else None
+                timeupdated = self.get_last_mtime(mod_path)
+                legacy_id = None
+
+                legacy_manifest_files = list(mod_path.glob("*.manifest"))
+                if legacy_manifest_files:
+                    legacy_manifest_file = legacy_manifest_files[0]
+                    legacy_manifest_file_name = legacy_manifest_file.name
+                    legacy_id = legacy_manifest_file_name[1:-9]
+
+                local_mods.append(
+                    SourceModInfo(
+                        id=None,
+                        name=mod_name,
+                        icon=icon_path,
+                        path=mod_path,
+                        description=describe,
+                        timeupdated=timeupdated,
+                        legacy_id=legacy_id,
+                    )
+                )
+        return local_mods
+
+    def _scan_workshop_mods(self) -> list[SourceModInfo]:
+        workshop_mods: list[SourceModInfo] = []
+        if not self.workshop_path or not self.workshop_path.exists():
+            return workshop_mods
+
+        workshop_rawdata = find_workshop_data(DarkestDungeonGameBasic.GameSteamId)
+        if not workshop_rawdata:
+            return workshop_mods
+        workshop_data: dict[str, dict[str, str]] = workshop_rawdata["AppWorkshop"][
+            "WorkshopItemsInstalled"
+        ]
+        with os.scandir(self.local_mods_path) as it:
+            for entry in it:
+                if not entry.is_dir():
+                    continue
+
+                mod_path = Path(entry.path)
+                mod_id = entry.name
+                xml_path = mod_path / "project.xml"
+                if not xml_path.exists():
+                    continue
+
+                mod_name, describe = self._get_xml_data(xml_path)
+                icon_path = mod_path / "preview_icon.png"
+                mod_icon = icon_path if icon_path.exists() else None
+                timeupdated = workshop_data[mod_id]["timeupdated"]
+                timeupdated = int(timeupdated)
+
+                workshop_mods.append(
+                    SourceModInfo(
+                        id=mod_id,
+                        name=mod_name,
+                        icon=mod_icon,
+                        path=mod_path,
+                        description=describe,
+                        timeupdated=timeupdated,
+                    )
+                )
+        return workshop_mods
+
+    def _finalize_sync_status(
+        self,
+        mo2_data: list[MoModInfo],
+        local_data: list[SourceModInfo],
+        workshop_data: list[SourceModInfo],
+    ) -> list[ModSyncInfo2]:
+        """最终确定同步状态"""
+
+        mod_sync_info_map: list[ModSyncInfo2] = []
+
+        local_path_map = {mod.path: mod for mod in local_data if mod.path}
+        local_legacy_id_map = {
+            mod.legacy_id: mod for mod in local_data if mod.legacy_id
+        }
+        workshop_id_map = {mod.id: mod for mod in workshop_data if mod.id}
+        unused_local_mods = list(local_data)
+        unused_workshop_mods = list(workshop_data)
 
         # 预先计算已占用的 ID 集合 ---
         existing_ids = set()
-        for m in mod_status_map.values():
+        for m in mo2_data + workshop_data:
             if m.id and m.id.isdigit():
                 existing_ids.add(int(m.id))
 
         next_id = 0  # 游标
 
-        path_status = {mod.path1: mod for mod in mod_status_map.values() if mod.path1}
-        # 使用 scandir 迭代器
-        with os.scandir(mods_path) as it:
-            for entry in it:
-                if not entry.is_dir() or entry.name == "!!MOD":
-                    continue
+        for mo_info in mo2_data:
+            if not mo_info.id and not mo_info.legacy_id and not mo_info.source_path:
+                logger.warning(f"跳过无任何信息的 Mod: {mo_info.name}")
+                continue
 
-                # 转换为 Path 对象前先判断关键文件是否存在（减少对象创建开销）
-                xml_path = Path(entry.path) / "project.xml"
-                if not xml_path.exists():
-                    continue
+            while next_id in existing_ids:
+                next_id += 1
 
-                mod_dir = Path(entry.path).resolve()
+            mod_id = None
+            source_info = None
+            mod_status = SyncStatus.SYNCED
 
-                if mod_dir in path_status:
-                    status = path_status[mod_dir]
-                else:
-                    # --- 优化点：快速查找下一个可用 ID ---
-                    while next_id in existing_ids:
-                        next_id += 1
+            if mo_info.legacy_id:  # 旧版信息优先级更高
+                mod_status = SyncStatus.OUTDATED
 
-                    new_id_str = str(next_id)
+                if mo_info.legacy_isworkshop:  # 来自工坊
+                    mod_id = mo_info.legacy_id
+
+                    if mo_info.legacy_id in workshop_id_map:
+                        source_info = workshop_id_map[mo_info.legacy_id]
+                        unused_workshop_mods.remove(source_info)
+                else:  # 来自本地
+                    mod_id = str(next_id)
                     existing_ids.add(next_id)  # 标记为已用
 
-                    status = ModSyncInfo(id=new_id_str, path1=mod_dir)
-                    mod_status_map[new_id_str] = status
+                    if mo_info.legacy_id in local_legacy_id_map:
+                        source_info = local_legacy_id_map[mo_info.legacy_id]
+                        unused_local_mods.remove(source_info)
 
-                status.path1 = mod_dir
-                status.timeupdated1 = self.get_last_mtime(mod_dir)
-                status.name1, status.describe1 = self._get_xml_data(xml_path)
-                mod_icon_path = mod_dir / "preview_icon.png"
-                if mod_icon_path.exists():
-                    status.icon1 = mod_icon_path
-        logger.debug(f"get {len(mod_status_map)} local mods")
-        return mod_status_map
+            elif mo_info.id:  # 新版有 ID，来自工坊
+                mod_id = mo_info.id
 
-    def get_workshop_mods(
-        self, mod_status_map: dict[str, ModSyncInfo]
-    ) -> dict[str, ModSyncInfo]:
-        workshop_rawdata = find_workshop_data(DarkestDungeonGameBasic.GameSteamId)
-        workshop_path = find_workshop_path().get(DarkestDungeonGameBasic.GameSteamId)
-        if not workshop_rawdata or not workshop_path:
-            return mod_status_map
-        workshop_path = workshop_path.resolve()
-        workshop_data: dict[str, dict[str, str]] = workshop_rawdata["AppWorkshop"][
-            "WorkshopItemsInstalled"
-        ]
-        for workshop_id, workshop_item in workshop_data.items():
-            if workshop_id in mod_status_map:
-                status = mod_status_map[workshop_id]
+                if mo_info.id in workshop_id_map:  # 找到对应工坊源
+                    source_info = workshop_id_map[mo_info.id]
+                    if (
+                        source_info.timeupdated
+                        and mo_info.timeupdated
+                        and source_info.timeupdated > mo_info.timeupdated
+                    ):
+                        mod_status = SyncStatus.UPDATEABLE
+                    unused_workshop_mods.remove(source_info)
+
+            elif mo_info.source_path:  # 新版无 ID，来自本地
+                mod_id = str(next_id)
+                existing_ids.add(next_id)  # 标记为已用
+
+                if mo_info.source_path in local_path_map:  # 找到对应本地源
+                    source_info = local_path_map[mo_info.source_path]
+                    unused_local_mods.remove(source_info)
+
             else:
-                status = ModSyncInfo(workshop_id)
-                mod_status_map[workshop_id] = status
-                status.isworkshop = True
-            workshop_mod_path = workshop_path / workshop_id
-            workshop_mod_path_icon = workshop_mod_path / "preview_icon.png"
-            workshop_mod_path_xml = workshop_mod_path / "project.xml"
-            status.timeupdated1 = int(workshop_item["timeupdated"])
-            status.path1 = workshop_mod_path
-            if workshop_mod_path_icon.exists():
-                status.icon1 = workshop_mod_path_icon
-            if workshop_mod_path_xml.exists():
-                status.name1, status.describe1 = self._get_xml_data(
-                    workshop_mod_path_xml
+                logger.warning(f"跳过无任何信息的 MoMod: {mo_info.name}")
+                continue
+
+            mod_sync_info_map.append(
+                ModSyncInfo2(
+                    id=mod_id,
+                    mo_info=mo_info,
+                    source_info=source_info,
+                    status=mod_status,
                 )
-        logger.debug(f"get {len(mod_status_map)} workshop mods")
-        return mod_status_map
+            )
 
-    def refine_status(
-        self, mod_status_map: dict[str, ModSyncInfo]
-    ) -> dict[str, ModSyncInfo]:
-        """精炼同步状态并预设目标路径"""
-        mods_root = Path(self._organizer.modsPath())
+        # 处理剩余的本地 Mod (新增同步)
+        for source_info in unused_local_mods:
+            while next_id in existing_ids:
+                next_id += 1
 
-        for status in mod_status_map.values():
-            # 情况 A: 只有源，没有 MO2 里的对应 Mod -> 需要同步
-            if status.path2 is None and status.path1 is not None:
-                status.status = SyncStatus.SYNCABLE
-                # 过滤非法字符
-                safe_name = re.sub(
-                    r'[\\\/:*?"<>|]', "_", status.name1 or "Unnamed_Mod"
-                ).strip()
-                status.name2 = safe_name
-                status.path2 = mods_root / safe_name
-                status.describe2 = status.describe1
-                status.icon2 = status.icon1
+            mod_id = str(next_id)
+            existing_ids.add(next_id)  # 标记为已用
 
-            # 情况 B: 只有 MO2 有，源头找不到了 (可能是手动移动过)
-            elif status.path2 is not None and status.path1 is None:
-                status.status = SyncStatus.SYNCED
+            safe_name = re.sub(
+                r'[\\\/:*?"<>|]', "_", source_info.name or "Unnamed_Mod"
+            ).strip()
+            mo_path = self.mods_root / safe_name
+            mo_info = MoModInfo(
+                id=None,
+                name=safe_name,
+                icon=source_info.icon,
+                path=mo_path,
+                describe=source_info.description,
+                source_path=source_info.path,
+                timeupdated=source_info.timeupdated,
+                isworkshop=False,
+                legacy_id=None,
+                legacy_icon=None,
+                legacy_manifest=None,
+                legacy_isworkshop=None,
+            )
 
-            # 情况 C: 两边都有 -> 检查更新
-            elif status.path2 is not None and status.path1 is not None:
-                try:
-                    t1 = int(status.timeupdated1 or 0)
-                    t2 = int(status.timeupdated2 or 0)
-                    if t1 > t2:
-                        status.status = SyncStatus.UPDATEABLE
-                    else:
-                        status.status = SyncStatus.SYNCED
-                except (ValueError, TypeError):
-                    status.status = SyncStatus.SYNCED
+            mod_sync_info_map.append(
+                ModSyncInfo2(
+                    id=mod_id,
+                    mo_info=mo_info,
+                    source_info=source_info,
+                    status=SyncStatus.SYNCABLE,
+                )
+            )
 
-        return mod_status_map
+        # 处理剩余的工坊 Mod (新增同步)
+        for source_info in unused_workshop_mods:
+            mod_id = source_info.id
+            if not mod_id:
+                continue
+
+            safe_name = re.sub(
+                r'[\\\/:*?"<>|]', "_", source_info.name or "Unnamed_Mod"
+            ).strip()
+            mo_path = self.mods_root / safe_name
+            mo_info = MoModInfo(
+                id=mod_id,
+                name=safe_name,
+                icon=source_info.icon,
+                path=mo_path,
+                describe=source_info.description,
+                source_path=source_info.path,
+                timeupdated=source_info.timeupdated,
+                isworkshop=True,
+                legacy_id=None,
+                legacy_icon=None,
+                legacy_manifest=None,
+                legacy_isworkshop=None,
+            )
+
+            mod_sync_info_map.append(
+                ModSyncInfo2(
+                    id=mod_id,
+                    mo_info=mo_info,
+                    source_info=source_info,
+                    status=SyncStatus.SYNCABLE,
+                )
+            )
+        return mod_sync_info_map
 
     def get_last_mtime(self, path: Path) -> int:
         """高效获取文件夹内最后修改时间 (Unix时间戳)"""
