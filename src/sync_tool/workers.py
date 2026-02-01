@@ -20,7 +20,7 @@ class SyncWorker(QThread):
     status_msg: pyqtSignal = pyqtSignal(str)  # 状态栏文字
     finished_all: pyqtSignal = pyqtSignal()  # 全部完成
     error_occurred: pyqtSignal = pyqtSignal(str)  # 错误信息
-    request_create_mod: pyqtSignal = pyqtSignal(str)
+    request_create_mod: pyqtSignal = pyqtSignal(str)  # 请求主线程创建mod，参数为mod名称
 
     def __init__(
         self,
@@ -57,6 +57,8 @@ class SyncWorker(QThread):
         total_folders = len(self.tasks)
 
         for i, task in enumerate(self.tasks):
+            if self.isInterruptionRequested() or self._is_cancelled:
+                break
             source_status = task.status
             task.status = SyncStatus.SYNCFAILED  # 默认失败，成功后改为SUCCESS
             if self._is_cancelled:
@@ -159,7 +161,7 @@ class SyncWorker(QThread):
 
                 # 4. 开始复制
                 for file_idx, file_path in enumerate(all_files):
-                    if self._is_cancelled:
+                    if self.isInterruptionRequested() or self._is_cancelled:
                         break
 
                     # 计算相对路径，以便在目标处保持结构

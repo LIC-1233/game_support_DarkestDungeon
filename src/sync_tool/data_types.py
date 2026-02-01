@@ -5,6 +5,12 @@ from pathlib import Path
 from PyQt6.QtGui import QPixmap
 
 
+class PostLoadAction(Enum):
+    NONE = auto()  # 仅刷新显示
+    SYNC_ALL = auto()  # 刷新后执行全部同步
+    UPDATE_ALL = auto()  # 刷新后执行全部更新
+
+
 class SyncStatus(Enum):
     SYNCABLE = auto()  # 没有对应mod，需要同步
     UPDATEABLE = auto()  # 有对应mod，需要更新

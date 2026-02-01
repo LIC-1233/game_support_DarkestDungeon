@@ -59,14 +59,11 @@ class SyncManager:
                 timeupdated2=mod_timeupdated,
                 isworkshop=mod_isworkshop,
             )
-            logger.debug(f"mod_isworkshop: {mod_isworkshop}")
             if mod_isworkshop is False or mod_isworkshop == "false":
                 source_path = mod.pluginSetting(self.plugin_name, "source_path")
-                logger.debug(f"source_path: {source_path}")
                 if source_path:
                     assert type(source_path) is str
                     status.path1 = self.game_path / "mods" / source_path
-                    logger.debug(f"add mo: {status.path1}")
         logger.debug(f"get {len(mod_status_map)} mo managed mods")
         return mod_status_map
 

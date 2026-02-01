@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from pathlib import Path
 
 import mobase
@@ -29,8 +30,9 @@ from ..config import (
     SYNC_TOOL_TABLE_STYLE,
     SYNC_TOOL_WINDOW_TITLE_STYLE,
 )
+from ..utils.logger import logger
 from .constants import COLUMNS, ColumnType, WidthType
-from .data_types import ModSyncInfo, SyncStatus
+from .data_types import ModSyncInfo, PostLoadAction, SyncStatus
 from .workers import DataLoader, SyncWorker
 
 
@@ -454,6 +456,41 @@ class SyncUI(QWidget):
         settings_layout.addWidget(self.chk_auto_update)
         settings_layout.addStretch()  # 将勾选框推到左边
 
+        self.btn_sync_all = QPushButton(" 全部同步")
+        self.btn_sync_all.setFixedWidth(100)
+        self.btn_sync_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sync_all.setStyleSheet("""
+            QPushButton {
+                background-color: #27ae60;
+                color: white;
+                border-radius: 4px;
+                font-weight: bold;
+                padding: 5px;
+            }
+            QPushButton:hover { background-color: #2ecc71; }
+        """)
+        self.btn_sync_all.clicked.connect(self.run_all_sync)
+        settings_layout.addSpacing(10)
+        settings_layout.addWidget(self.btn_sync_all)
+
+        # --- 新增：全部更新按钮 ---
+        self.btn_update_all = QPushButton(" 全部更新")
+        self.btn_update_all.setFixedWidth(100)
+        self.btn_update_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_update_all.setStyleSheet("""
+            QPushButton {
+                background-color: #e67e22;
+                color: white;
+                border-radius: 4px;
+                font-weight: bold;
+                padding: 5px;
+            }
+            QPushButton:hover { background-color: #f39c12; }
+        """)
+        self.btn_update_all.clicked.connect(self.run_all_update)
+        settings_layout.addSpacing(10)
+        settings_layout.addWidget(self.btn_update_all)
+
         # --- 添加刷新按钮 ---
         self.btn_refresh = QPushButton(" 刷新数据")
         self.btn_refresh.setFixedWidth(100)
@@ -534,22 +571,45 @@ class SyncUI(QWidget):
 
         self.setLayout(layout)
 
+        self._pending_action = PostLoadAction.NONE
         # --- 启动后台线程 ---
         # 必须保存为 self 属性，否则局部变量会被垃圾回收导致线程中断
         self.loader = DataLoader(self._manager)
         self.loader.data_loaded.connect(self.on_data_loaded)
         self.loader.start()
 
+    def run_all_sync(self):
+        """外部调用接口：执行自动同步"""
+        self._pending_action = PostLoadAction.SYNC_ALL
+        self.refresh_data()
+
+    def run_all_update(self):
+        """外部调用接口：执行自动更新"""
+        self._pending_action = PostLoadAction.UPDATE_ALL
+        self.refresh_data()
+
     def refresh_data(self):
         """重新扫描数据并刷新 UI"""
+        if self.sender() == self.btn_refresh:
+            self._pending_action = PostLoadAction.NONE
+
         # 1. UI 切回 Loading 状态
         self.container_stack.setCurrentIndex(0)
-        self.btn_refresh.setEnabled(False)  # 防止重复点击
+        # 禁用按钮防止连点
+        self.btn_refresh.setEnabled(False)
+        self.btn_sync_all.setEnabled(False)
+        self.btn_update_all.setEnabled(False)
 
         # 2. 如果当前有正在运行的 loader，确保它不会干扰新任务
         if hasattr(self, "loader") and self.loader.isRunning():
-            self.loader.terminate()  # 强制停止旧线程
-            self.loader.wait()
+            # 不使用 terminate，而是忽略旧线程的结果 (通过 disconnect)
+            try:
+                self.loader.data_loaded.disconnect(self.on_data_loaded)
+            except TypeError:
+                pass  # 如果没连接过，忽略错误
+            # 注意：这里我们让旧线程在后台自生自灭（因为它只读不写），
+            # 或者在 DataLoader 里实现 requestInterruption() 逻辑。
+            # 简单的做法是直接丢弃它的引用，创建一个新的。
 
         # 3. 重新启动 Loader
         self.loader = DataLoader(self._manager)
@@ -558,6 +618,8 @@ class SyncUI(QWidget):
 
     def on_data_loaded(self, data: list[ModSyncInfo]):
         self.btn_refresh.setEnabled(True)
+        self.btn_sync_all.setEnabled(True)
+        self.btn_update_all.setEnabled(True)
         self.container_stack.setCurrentIndex(1)
 
         self.model = SyncTableModel(data)
@@ -568,6 +630,48 @@ class SyncUI(QWidget):
             self._update_action_button(row)
 
         self.table.apply_stretch_layout()
+
+        # 根据状态执行后续操作
+        if self._pending_action == PostLoadAction.SYNC_ALL:
+            self._process_pending_sync(data)
+        elif self._pending_action == PostLoadAction.UPDATE_ALL:
+            self._process_pending_update(data)
+
+    def _process_pending_sync(self, data: list[ModSyncInfo]):
+        syncable_tasks = [item for item in data if item.status == SyncStatus.SYNCABLE]
+        logger.debug(f"Found {len(syncable_tasks)} syncable tasks")
+        if syncable_tasks:
+            self._execute_batch_tasks(syncable_tasks)
+        else:
+            QMessageBox.information(self, "提示", "没有发现需要同步的 Mod。")
+
+    def _process_pending_update(self, data: list[ModSyncInfo]):
+        updateable_tasks = [
+            item for item in data if item.status == SyncStatus.UPDATEABLE
+        ]
+        logger.debug(f"Found {len(updateable_tasks)} updateable tasks")
+        if updateable_tasks:
+            self._execute_batch_tasks(updateable_tasks)
+        else:
+            QMessageBox.information(self, "提示", "没有发现需要更新的 Mod。")
+
+    def _execute_batch_tasks(self, tasks: list[ModSyncInfo]):
+        """内部通用方法：调用进度弹窗执行批量任务"""
+        if not tasks:
+            return
+
+        dlg = SyncProgressDialog(self._manager, self._organizer, self)
+        dlg.start_sync(tasks, self._organizer, self.plugin_name)
+
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            # 批量完成后全表刷新 UI
+            if hasattr(self, "model"):
+                # 注意：SyncWorker 会直接修改任务对象的 status，
+                # 所以我们只需要通知 Model 数据已变
+                self.model.layoutChanged.emit()
+                # 重新注入所有行的 Action 按钮
+                for row in range(self.model.rowCount()):
+                    self._update_action_button(row)
 
     def _on_auto_sync_toggled(self, checked: bool):
         """当自动同步勾选框状态改变时触发"""
