@@ -158,6 +158,9 @@ class SyncTableModel(QAbstractTableModel):
         if column.col_type == ColumnType.ACTION:
             return None  # 按钮通过 setIndexWidget 添加，此处不需要返回数据
 
+        if column.field == "status" and role == Qt.ItemDataRole.DisplayRole:
+            return None
+
         # --- 1. 处理字体颜色 (ForegroundRole) ---
         if role == Qt.ItemDataRole.ForegroundRole and is_target_side:
             if item.status == SyncStatus.SYNCABLE:
@@ -626,6 +629,7 @@ class SyncUI(QWidget):
         # 遍历所有行，调用抽离的方法生成按钮
         for row in range(self.model.rowCount()):
             self._update_action_button(row)
+            self._update_status_card(row)
 
         self.table.apply_stretch_layout()
 
@@ -672,6 +676,7 @@ class SyncUI(QWidget):
                 # 重新注入所有行的 Action 按钮
                 for row in range(self.model.rowCount()):
                     self._update_action_button(row)
+                    self._update_status_card(row)
 
     def _on_auto_sync_toggled(self, checked: bool):
         """当自动同步勾选框状态改变时触发"""
@@ -703,9 +708,54 @@ class SyncUI(QWidget):
 
             # 同时更新该行的按钮状态（重新设置 IndexWidget）
             self._update_action_button(row_index)
+            self._update_status_card(row_index)
 
             # 刷新 Mod 管理器视图
             self._organizer.refresh()
+
+    def _update_status_card(self, row: int):
+        """为指定行创建并注入状态卡片"""
+        status_col_idx = SyncTableModel._ID_TO_INDEX["status"]
+        item = self.model._data[row]
+        status = item.status
+
+        # 1. 映射配置：(文字, 背景色)
+        status_map = {
+            SyncStatus.SYNCABLE: ("待同步", "#1976d2", "#e3f2fd"),
+            SyncStatus.UPDATEABLE: ("有更新", "#2e7d32", "#e8f5e9"),
+            SyncStatus.OUTDATED: ("旧版本", "#f57c00", "#fff3e0"),
+            SyncStatus.SYNCED: ("已就绪", "#757575", "#f5f5f5"),
+            SyncStatus.SYNCFAILED: ("失败", "#d32f2f", "#ffebee"),
+        }
+        text, color, bg_color = status_map.get(
+            status, (str(status.name), "#7f8c8d", "#ffffff")
+        )
+
+        # 2. 创建容器和标签
+        container = QWidget()
+        layout = QHBoxLayout(container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        label = QLabel(text)
+        label.setFixedSize(65, 22)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        # 使用 Border 和浅色背景，文字加粗，使其看起来像一个 Badge
+        label.setStyleSheet(f"""
+            QLabel {{
+                color: {color};
+                background-color: {bg_color};
+                border: 1px solid {color};
+                border-radius: 11px; /* 胶囊形状 */
+                font-size: 11px;
+                font-weight: bold;
+            }}
+        """)
+
+        layout.addWidget(label)
+        index = self.model.index(row, status_col_idx)
+        self.table.setIndexWidget(index, container)
 
     def _update_action_button(self, row: int):
         """为指定行创建并注入操作按钮"""

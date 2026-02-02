@@ -30,7 +30,22 @@ class ColumnDefinition:
 
 
 COLUMNS = [
-    ColumnDefinition("id", "ID", ColumnType.TEXT, lambda m: m.id, WidthType.FIXED, 90),
+    ColumnDefinition(
+        "id",
+        "ID",
+        ColumnType.TEXT,
+        lambda m: m.id,
+        WidthType.FIXED,
+        90,
+    ),
+    ColumnDefinition(
+        "status",
+        "状态",
+        ColumnType.TEXT,
+        lambda m: m.status,
+        WidthType.FIXED,
+        100,
+    ),
     ColumnDefinition(
         "icon1",
         "源图标",
@@ -45,14 +60,6 @@ COLUMNS = [
         ColumnType.TEXT,
         lambda m: m.source_info.name if m.source_info else None,
         WidthType.STRETCH,
-    ),
-    ColumnDefinition(
-        "describe1",
-        "源描述",
-        ColumnType.TEXT,
-        lambda m: m.source_info.description if m.source_info else None,
-        WidthType.STRETCH,
-        weight=1.25,
     ),
     ColumnDefinition(
         "path1",
@@ -84,14 +91,6 @@ COLUMNS = [
         ColumnType.TEXT,
         lambda m: m.mo_info.name if m.mo_info else None,
         WidthType.STRETCH,
-    ),
-    ColumnDefinition(
-        "describe2",
-        "目标描述",
-        ColumnType.TEXT,
-        lambda m: m.mo_info.describe if m.mo_info else None,
-        WidthType.STRETCH,
-        weight=1.25,
     ),
     ColumnDefinition(
         "path2",
