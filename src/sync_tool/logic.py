@@ -402,21 +402,6 @@ class SyncManager:
             logger.warning(f"无权访问路径: {path}")
         return max_mtime
 
-    def find_missing_number(self, nums_str: list[str]) -> int:
-        """查找最小可用 ID (用于非工坊 mod)"""
-        if not nums_str:
-            return 0
-        # 过滤非数字字符串，防止 int() 崩溃
-        num_set = set()
-        for x in nums_str:
-            if x and x.isdigit():
-                num_set.add(int(x))
-
-        current = 0
-        while current in num_set:
-            current += 1
-        return current
-
     def parse_project_xml(self, xml_path: Path) -> ModXmlData:
         if not xml_path.exists():
             return ModXmlData()
