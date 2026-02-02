@@ -134,7 +134,7 @@ class SyncManager:
                 MoModInfo(
                     id=mod_id,
                     name=mod_name,
-                    icon=mod_icon,
+                    icon=mod_icon or legacy_icon,
                     path=mod_path,
                     describe=mod_describe,
                     source_path=mod_source_path,
@@ -256,6 +256,7 @@ class SyncManager:
 
         next_id = 0  # 游标
 
+        # 处理 MO2 Mod 列表
         for mo_info in mo2_data:
             if not mo_info.id and not mo_info.legacy_id and not mo_info.source_path:
                 logger.info(f"跳过无任何源信息的 Mod: {mo_info.name}")
