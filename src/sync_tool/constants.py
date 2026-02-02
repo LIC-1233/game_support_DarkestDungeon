@@ -4,6 +4,40 @@ from typing import Any, Callable
 
 from .data_types import ModSyncInfo2
 
+# Placeholder tokens
+TOKEN_WORKSHOP = "%WORKSHOP%"
+TOKEN_LOCAL = "%LOCAL%"
+
+# Filenames
+FILE_PROJECT_XML = "project.xml"
+FILE_PREVIEW_ICON = "preview_icon.png"
+FILE_PROJECT_XML_HIDDEN = "project.xml.mohidden"
+FILE_PREVIEW_ICON_HIDDEN = "preview_icon.png.mohidden"
+
+# Special folders/files to skip
+FOLDER_LOCAL_MOD_SKIP = "!!MOD"
+MO2_OVERWRITE_MOD_NAME = "Overwrite"
+
+# Plugin Setting Keys
+SETTING_ID = "id"
+SETTING_SOURCE_PATH = "source_path"
+SETTING_TIME_UPDATED = "timeupdated"
+SETTING_IS_WORKSHOP = "isworkshop"
+
+# Workshop JSON keys
+KEY_APP_WORKSHOP = "AppWorkshop"
+KEY_WORKSHOP_ITEMS_INSTALLED = "WorkshopItemsInstalled"
+KEY_MANIFEST = "manifest"
+
+# Legacy patterns
+LEGACY_XML_PATTERN = "project_file/*.xml"
+LEGACY_MANIFEST_PATTERN = "project_file/*.manifest"
+LEGACY_ICON_PATTERN = "preview_file/*.png"
+PATTERN_MANIFEST = "*.manifest"
+
+# Default values
+DEFAULT_MOD_NAME = "Unnamed_Mod"
+
 
 class ColumnType(Enum):
     TEXT = auto()  # 普通文本/ID
