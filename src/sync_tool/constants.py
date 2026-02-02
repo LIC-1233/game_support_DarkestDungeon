@@ -1,8 +1,9 @@
 from dataclasses import dataclass
 from enum import Enum, auto
-from typing import Any, Callable
+from pathlib import Path
+from typing import Callable
 
-from .data_types import ModSyncInfo2
+from .data_types import ModSyncInfo2, SyncStatus
 
 # Placeholder tokens
 TOKEN_WORKSHOP = "%WORKSHOP%"
@@ -56,7 +57,7 @@ class ColumnDefinition:
     field: str
     header: str
     col_type: ColumnType
-    value_getter: Callable[[ModSyncInfo2], Any]
+    value_getter: Callable[[ModSyncInfo2], str | Path | SyncStatus | None]
     width_type: WidthType = WidthType.STRETCH  # "fixed" or "stretch"
     default_width: int = 100
     min_width: int = 60
