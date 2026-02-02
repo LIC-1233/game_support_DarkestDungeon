@@ -204,8 +204,8 @@ class SyncManager:
                 if not entry.is_dir():
                     continue
 
-                mod_path = Path(entry.path)
-                mod_id = entry.name
+                mod_path = Path(entry.path).resolve()
+                mod_id = mod_path.name
                 xml_path = mod_path / "project.xml"
                 if not xml_path.exists():
                     continue
