@@ -48,10 +48,9 @@ class SyncWorker(QThread):
 
     def receive_mod_path(self, mod: mobase.IModInterface):
         """主线程调用此方法传递结果并唤醒子线程"""
-        self.mutex.lock()
-        self._last_created_mod = mod
-        self.condition.wakeOne()  # 唤醒正在等待的一个线程
-        self.mutex.unlock()
+        with QMutexLocker(self.mutex):
+            self._last_created_mod = mod
+            self.condition.wakeOne()
 
     def run(self):
         total_folders = len(self.tasks)
@@ -230,70 +229,79 @@ class SyncWorker(QThread):
             if mod_name:
                 try:
                     # 主线程创建新的mod
-                    locker = QMutexLocker(self.mutex)
-                    self._last_created_mod = None
-                    self.request_create_mod.emit(mod_name)
-                    if not self.condition.wait(self.mutex, 3000000):
-                        self.error_occurred.emit("创建 Mod 超时，主线程未响应")
-                        continue
-                    if self._last_created_mod:
-                        # 更新dst为目标路径
-                        id = task.mo_info.id
-                        isworkshop = id is not None
-                        timeupdated = task.mo_info.timeupdated or 0
-                        source_path_prefix = "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
-                        source_path = source_path_prefix + task.source_info.path.name
-
-                        if id:
-                            self._last_created_mod.setPluginSetting(
-                                self._plugin_name, "id", id
+                    with QMutexLocker(self.mutex):
+                        self._last_created_mod = None
+                        self.request_create_mod.emit(mod_name)
+                        if not self.condition.wait(self.mutex, 3000000):
+                            self.error_occurred.emit("创建 Mod 超时，主线程未响应")
+                            continue
+                        if self._last_created_mod:
+                            # 更新dst为目标路径
+                            id = task.mo_info.id
+                            isworkshop = id is not None
+                            timeupdated = task.mo_info.timeupdated or 0
+                            source_path_prefix = (
+                                "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
                             )
-                        self._last_created_mod.setPluginSetting(
-                            self._plugin_name, "isworkshop", isworkshop
-                        )
-                        self._last_created_mod.setPluginSetting(
-                            self._plugin_name, "timeupdated", timeupdated
-                        )
-                        self._last_created_mod.setPluginSetting(
-                            self._plugin_name, "source_path", source_path
-                        )
+                            source_path = (
+                                source_path_prefix + task.source_info.path.name
+                            )
 
-                        dst = Path(self._last_created_mod.absolutePath())
-                        mod_name = self._last_created_mod.name()
+                            if id:
+                                self._last_created_mod.setPluginSetting(
+                                    self._plugin_name, "id", id
+                                )
+                            self._last_created_mod.setPluginSetting(
+                                self._plugin_name, "isworkshop", isworkshop
+                            )
+                            self._last_created_mod.setPluginSetting(
+                                self._plugin_name, "timeupdated", timeupdated
+                            )
+                            self._last_created_mod.setPluginSetting(
+                                self._plugin_name, "source_path", source_path
+                            )
 
-                        # 应用元数据
-                        project_xml = src / "project.xml"
-                        if project_xml.exists():
-                            mod_xml_data = self._manager.parse_project_xml(project_xml)
+                            dst = Path(self._last_created_mod.absolutePath())
+                            mod_name = self._last_created_mod.name()
 
-                            # set version
-                            if not self._last_created_mod.version().isValid():
-                                self._last_created_mod.setVersion(
-                                    mobase.VersionInfo(*mod_xml_data.versions)
+                            # 应用元数据
+                            project_xml = src / "project.xml"
+                            if project_xml.exists():
+                                mod_xml_data = self._manager.parse_project_xml(
+                                    project_xml
                                 )
 
-                            # add categories
-                            if not self._last_created_mod.categories():
-                                for tag in mod_xml_data.tags:
-                                    if tag not in self._last_created_mod.categories():
-                                        self._last_created_mod.addCategory(str(tag))
+                                # set version
+                                if not self._last_created_mod.version().isValid():
+                                    self._last_created_mod.setVersion(
+                                        mobase.VersionInfo(*mod_xml_data.versions)
+                                    )
 
-                            # set url
-                            if not self._last_created_mod.url() and isworkshop:
-                                self._last_created_mod.setUrl(
-                                    f"https://steamcommunity.com/sharedfiles/filedetails/?id={mod_xml_data.published_file_id}"
-                                )
+                                # add categories
+                                if not self._last_created_mod.categories():
+                                    for tag in mod_xml_data.tags:
+                                        if (
+                                            tag
+                                            not in self._last_created_mod.categories()
+                                        ):
+                                            self._last_created_mod.addCategory(str(tag))
 
-                        # 更新task的path2
-                        task.mo_info.path = dst
-                        task.mo_info.name = mod_name
-                        logger.info(f"创建新mod: {mod_name}, 路径: {dst}")
-                    else:
-                        self.error_occurred.emit(f"无法创建mod: {mod_name}")
-                        task.status = source_status  # 恢复原状态
-                        continue
+                                # set url
+                                if not self._last_created_mod.url() and isworkshop:
+                                    self._last_created_mod.setUrl(
+                                        f"https://steamcommunity.com/sharedfiles/filedetails/?id={mod_xml_data.published_file_id}"
+                                    )
 
-                    del locker
+                            # 更新task的path2
+                            task.mo_info.path = dst
+                            task.mo_info.name = mod_name
+                            logger.info(f"创建新mod: {mod_name}, 路径: {dst}")
+                        else:
+                            logger.info(
+                                f"用户取消或无法创建 Mod: {mod_name}，跳过该任务"
+                            )
+                            task.status = source_status  # 恢复原状态
+                            continue
                 except Exception as e:
                     self.error_occurred.emit(f"创建mod出错: {str(e)}")
                     continue

@@ -9,6 +9,7 @@ class PostLoadAction(Enum):
     NONE = auto()  # 仅刷新显示
     SYNC_ALL = auto()  # 刷新后执行全部同步
     UPDATE_ALL = auto()  # 刷新后执行全部更新
+    UPGRADE_ALL = auto()  # 刷新后执行全部升级
 
 
 class SyncStatus(Enum):

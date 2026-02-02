@@ -464,13 +464,13 @@ class SyncUI(QWidget):
         self.btn_sync_all.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_sync_all.setStyleSheet("""
             QPushButton {
-                background-color: #27ae60;
+                background-color: #1976d2;
                 color: white;
                 border-radius: 4px;
                 font-weight: bold;
                 padding: 5px;
             }
-            QPushButton:hover { background-color: #2ecc71; }
+            QPushButton:hover { background-color: #2196f3; }
         """)
         self.btn_sync_all.clicked.connect(self.run_all_sync)
         settings_layout.addSpacing(10)
@@ -482,17 +482,34 @@ class SyncUI(QWidget):
         self.btn_update_all.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_update_all.setStyleSheet("""
             QPushButton {
-                background-color: #e67e22;
+                background-color: #2e7d32;
                 color: white;
                 border-radius: 4px;
                 font-weight: bold;
                 padding: 5px;
             }
-            QPushButton:hover { background-color: #f39c12; }
+            QPushButton:hover { background-color: #4caf50; }
         """)
         self.btn_update_all.clicked.connect(self.run_all_update)
         settings_layout.addSpacing(10)
         settings_layout.addWidget(self.btn_update_all)
+
+        self.btn_upgrade_all = QPushButton(" 全部升级")
+        self.btn_upgrade_all.setFixedWidth(100)
+        self.btn_upgrade_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_upgrade_all.setStyleSheet("""
+            QPushButton {
+                background-color: #f57c00;
+                color: white;
+                border-radius: 4px;
+                font-weight: bold;
+                padding: 5px;
+            }
+            QPushButton:hover { background-color: #ff9800; }
+        """)
+        self.btn_upgrade_all.clicked.connect(self.run_all_upgrade)
+        settings_layout.addSpacing(10)
+        settings_layout.addWidget(self.btn_upgrade_all)
 
         # --- 添加刷新按钮 ---
         self.btn_refresh = QPushButton(" 刷新数据")
@@ -591,6 +608,11 @@ class SyncUI(QWidget):
         self._pending_action = PostLoadAction.UPDATE_ALL
         self.refresh_data()
 
+    def run_all_upgrade(self):
+        """外部调用接口：执行自动升级"""
+        self._pending_action = PostLoadAction.UPGRADE_ALL
+        self.refresh_data()
+
     def refresh_data(self):
         """重新扫描数据并刷新 UI"""
         if self.sender() == self.btn_refresh:
@@ -642,6 +664,9 @@ class SyncUI(QWidget):
         elif self._pending_action == PostLoadAction.UPDATE_ALL:
             self._process_pending_update(data)
             self._organizer.refresh()
+        elif self._pending_action == PostLoadAction.UPGRADE_ALL:
+            self._process_pending_upgrade(data)
+            self._organizer.refresh()
 
     def _process_pending_sync(self, data: list[ModSyncInfo2]):
         syncable_tasks = [item for item in data if item.status == SyncStatus.SYNCABLE]
@@ -660,6 +685,14 @@ class SyncUI(QWidget):
             self._execute_batch_tasks(updateable_tasks)
         else:
             QMessageBox.information(self, "提示", "没有发现需要更新的 Mod。")
+
+    def _process_pending_upgrade(self, data: list[ModSyncInfo2]):
+        outdated_tasks = [item for item in data if item.status == SyncStatus.OUTDATED]
+        logger.debug(f"Found {len(outdated_tasks)} outdated tasks")
+        if outdated_tasks:
+            self._execute_batch_tasks(outdated_tasks)
+        else:
+            QMessageBox.information(self, "提示", "没有发现需要升级的 Mod。")
 
     def _execute_batch_tasks(self, tasks: list[ModSyncInfo2]):
         """内部通用方法：调用进度弹窗执行批量任务"""
