@@ -53,6 +53,7 @@ class SourceModInfo:
     description: str | None = None
     timeupdated: int | None = None
     legacy_id: str | None = None
+    manifest: str | None = None
 
 
 @dataclass

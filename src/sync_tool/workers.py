@@ -66,6 +66,149 @@ class SyncWorker(QThread):
 
             self.progress_total.emit(i, total_folders)
 
+            # ========================================================
+            # 处理 "升级" (OUTDATED) 逻辑
+            # 不进行全量文件同步，只迁移关键元数据文件和配置
+            # ========================================================
+            if source_status == SyncStatus.OUTDATED:
+                if task.mo_info is None:
+                    self.error_occurred.emit(f"任务信息不完整，跳过 ID: {task.id}")
+                    continue
+
+                # 获取源路径和目标路径
+                dst = task.mo_info.path
+                mod_name = task.mo_info.name
+                assert mod_name is not None
+
+                if dst is None:
+                    self.error_occurred.emit("源路径或目标路径为None")
+                    continue
+
+                self.status_msg.emit(f"正在升级结构: {mod_name}")
+                try:
+                    # 1. 获取现有 Mod 接口 (不需要创建新 Mod)
+                    mod_interface = self._organizer.modList().getMod(mod_name)
+                    if not mod_interface:
+                        self.error_occurred.emit(f"无法找到 Mod: {mod_name}")
+                        continue
+
+                    # 2. 复制关键文件 (xml, icon) 并重命名
+                    # 只有源文件存在时才复制
+                    source_xml = source_icon = source_modfiles = None
+                    if task.source_info and task.source_info.path.exists():
+                        source_path = task.source_info.path
+                        source_files = {
+                            name: (source_path / name)
+                            for name in [
+                                "project.xml",
+                                "preview_icon.png",
+                                "modfiles.txt",
+                            ]
+                            if (source_path / name).exists()
+                        }
+
+                        source_xml = source_files.get("project.xml")
+                        source_icon = source_files.get("preview_icon.png")
+                        source_modfiles = source_files.get("modfiles.txt")
+
+                    mod_path = Path(mod_interface.absolutePath())
+
+                    legacy_xml_files = list(mod_path.glob("project_file/*.xml"))
+                    legacy_manifest_files = list(
+                        mod_path.glob("project_file/*.manifest")
+                    )
+                    legacy_icon_files = list(mod_path.glob("preview_file/*.png"))
+
+                    legacy_xml = None
+                    legacy_manifest = None
+                    legacy_icon = None
+                    modfiles_txt = mod_path / "modfiles.txt"
+
+                    if legacy_xml_files:
+                        # 选择最新的 xml 文件
+                        legacy_xml = legacy_xml_files[0]
+                    if legacy_manifest_files:
+                        legacy_manifest = legacy_manifest_files[0]
+                    if legacy_icon_files:
+                        legacy_icon = legacy_icon_files[0]
+
+                    if legacy_xml:
+                        shutil.copy2(legacy_xml, dst / "project.xml.mohidden")
+                    elif source_xml:
+                        shutil.copy2(source_xml, dst / "project.xml.mohidden")
+                    if legacy_icon:
+                        shutil.copy2(legacy_icon, dst / "preview_icon.png.mohidden")
+                    elif source_icon:
+                        shutil.copy2(source_icon, dst / "preview_icon.png.mohidden")
+                    if modfiles_txt.exists():
+                        shutil.copy2(modfiles_txt, dst / "modfiles.txt.mohidden")
+                    elif source_modfiles:
+                        shutil.copy2(source_modfiles, dst / "modfiles.txt.mohidden")
+
+                    # 3. 删除旧的文件
+                    for file in [legacy_xml, legacy_manifest, legacy_icon]:
+                        try:
+                            if file and file.exists():
+                                file.unlink()
+                        except OSError as e:
+                            logger.warning(f"无法删除文件 {file}: {e}")
+
+                    for folder in [dst / "project_file", dst / "preview_file"]:
+                        try:
+                            if folder and folder.exists():
+                                folder.rmdir()
+                        except OSError as e:
+                            logger.warning(f"无法删除文件夹 {folder}: {e}")
+
+                    # 4. 写入新的 Plugin Settings (记录 ID 等)
+                    isworkshop = task.mo_info.legacy_isworkshop
+                    assert isworkshop is not None
+                    id_val = task.mo_info.legacy_id
+                    timeupdated = task.mo_info.timeupdated or 0
+                    source_path_prefix = "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
+                    if task.source_info:
+                        source_path = source_path_prefix + task.source_info.path.name
+                        task.mo_info.source_path = task.source_info.path
+                    else:
+                        source_path = None
+
+                    if isworkshop and id_val is not None:
+                        mod_interface.setPluginSetting(self._plugin_name, "id", id_val)
+                    mod_interface.setPluginSetting(
+                        self._plugin_name, "isworkshop", isworkshop
+                    )
+                    mod_interface.setPluginSetting(
+                        self._plugin_name, "timeupdated", timeupdated
+                    )
+                    if source_path:
+                        mod_interface.setPluginSetting(
+                            self._plugin_name, "source_path", source_path
+                        )
+
+                    # 5. 更新 task 的 mo_info 信息
+                    task.mo_info.icon = dst / "preview_icon.png.mohidden"
+                    task.mo_info.timeupdated = timeupdated
+                    task.mo_info.isworkshop = isworkshop
+
+                    # 5. 标记完成并跳过后续的文件复制流程
+                    if (
+                        task.source_info
+                        and task.source_info.timeupdated
+                        and task.source_info.timeupdated > timeupdated
+                    ):
+                        task.status = SyncStatus.UPDATEABLE
+                    else:
+                        task.status = SyncStatus.SYNCED
+                    self.status_msg.emit(f"升级完成: {mod_name}")
+                    continue
+
+                except Exception as e:
+                    self.error_occurred.emit(f"升级出错: {str(e)}")
+                    continue
+            # ========================================================
+
+            # 使用organizer创建mod (针对 SYNCABLE 情况或需要新建的情况)
+
             if task.source_info is None or task.mo_info is None:
                 self.error_occurred.emit(f"任务信息不完整，跳过 ID: {task.id}")
                 continue
@@ -84,7 +227,6 @@ class SyncWorker(QThread):
                 self.error_occurred.emit(f"源路径不存在: {src}")
                 continue
 
-            # 使用organizer创建mod
             if mod_name:
                 try:
                     # 主线程创建新的mod

@@ -167,6 +167,8 @@ class SyncTableModel(QAbstractTableModel):
                 return QColor(128, 128, 128)  # 灰色
             elif item.status == SyncStatus.UPDATEABLE:
                 return QColor(46, 204, 113)  # 绿色 (Modern Emerald)
+            elif item.status == SyncStatus.OUTDATED:
+                return QColor(243, 156, 18)  # 橙色
             return None
 
         # --- 2. 处理文字/显示内容 ---
@@ -778,6 +780,10 @@ class SyncUI(QWidget):
             btn_text = "更新"
             # 在原有样式基础上叠加绿色背景
             btn_style += "QPushButton { background-color: #27ae60; }"
+        elif item.status == SyncStatus.OUTDATED:
+            btn_text = "升级"
+            # 橙色背景 (Warning/Upgrade)
+            btn_style += "QPushButton { background-color: #f39c12; }"
         elif item.status == SyncStatus.SYNCED:
             btn_text = "重新同步"
             btn_style += "QPushButton { background-color: #95a5a6; }"

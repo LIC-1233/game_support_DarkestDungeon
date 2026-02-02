@@ -215,6 +215,7 @@ class SyncManager:
                 mod_icon = icon_path if icon_path.exists() else None
                 timeupdated = workshop_data[mod_id]["timeupdated"]
                 timeupdated = int(timeupdated)
+                manifest = workshop_data[mod_id]["manifest"]
 
                 workshop_mods.append(
                     SourceModInfo(
@@ -224,6 +225,7 @@ class SyncManager:
                         path=mod_path,
                         description=describe,
                         timeupdated=timeupdated,
+                        manifest=manifest,
                     )
                 )
         return workshop_mods
@@ -243,8 +245,8 @@ class SyncManager:
             mod.legacy_id: mod for mod in local_data if mod.legacy_id
         }
         workshop_id_map = {mod.id: mod for mod in workshop_data if mod.id}
-        unused_local_mods = list(local_data)
-        unused_workshop_mods = list(workshop_data)
+        used_local_mod_paths: set[Path] = set()
+        used_workshop_mod_ids: set[str] = set()
 
         # 预先计算已占用的 ID 集合 ---
         existing_ids = set()
@@ -256,7 +258,7 @@ class SyncManager:
 
         for mo_info in mo2_data:
             if not mo_info.id and not mo_info.legacy_id and not mo_info.source_path:
-                logger.warning(f"跳过无任何信息的 Mod: {mo_info.name}")
+                logger.info(f"跳过无任何源信息的 Mod: {mo_info.name}")
                 continue
 
             while next_id in existing_ids:
@@ -274,14 +276,16 @@ class SyncManager:
 
                     if mo_info.legacy_id in workshop_id_map:
                         source_info = workshop_id_map[mo_info.legacy_id]
-                        unused_workshop_mods.remove(source_info)
+                        if mo_info.legacy_manifest == source_info.manifest:
+                            mo_info.timeupdated = source_info.timeupdated
+                        used_workshop_mod_ids.add(mo_info.legacy_id)
                 else:  # 来自本地
                     mod_id = str(next_id)
                     existing_ids.add(next_id)  # 标记为已用
 
                     if mo_info.legacy_id in local_legacy_id_map:
                         source_info = local_legacy_id_map[mo_info.legacy_id]
-                        unused_local_mods.remove(source_info)
+                        used_local_mod_paths.add(source_info.path)
 
             elif mo_info.id:  # 新版有 ID，来自工坊
                 mod_id = mo_info.id
@@ -294,7 +298,7 @@ class SyncManager:
                         and source_info.timeupdated > mo_info.timeupdated
                     ):
                         mod_status = SyncStatus.UPDATEABLE
-                    unused_workshop_mods.remove(source_info)
+                    used_workshop_mod_ids.add(mo_info.id)
 
             elif mo_info.source_path:  # 新版无 ID，来自本地
                 mod_id = str(next_id)
@@ -302,10 +306,10 @@ class SyncManager:
 
                 if mo_info.source_path in local_path_map:  # 找到对应本地源
                     source_info = local_path_map[mo_info.source_path]
-                    unused_local_mods.remove(source_info)
+                    used_local_mod_paths.add(source_info.path)
 
             else:
-                logger.warning(f"跳过无任何信息的 MoMod: {mo_info.name}")
+                logger.warning(f"跳过无任何源信息的 MoMod: {mo_info.name}")
                 continue
 
             mod_sync_info_map.append(
@@ -318,7 +322,10 @@ class SyncManager:
             )
 
         # 处理剩余的本地 Mod (新增同步)
-        for source_info in unused_local_mods:
+        unused_local_mod = [
+            mod for mod in local_data if mod.path not in used_local_mod_paths
+        ]
+        for source_info in unused_local_mod:
             while next_id in existing_ids:
                 next_id += 1
 
@@ -354,7 +361,10 @@ class SyncManager:
             )
 
         # 处理剩余的工坊 Mod (新增同步)
-        for source_info in unused_workshop_mods:
+        unused_workshop_mod = [
+            mod for mod in workshop_data if mod.id not in used_workshop_mod_ids
+        ]
+        for source_info in unused_workshop_mod:
             mod_id = source_info.id
             if not mod_id:
                 continue
