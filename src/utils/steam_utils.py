@@ -3,19 +3,21 @@
 import sys
 import winreg
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import TypedDict, cast, override
 
 import vdf  # pyright: ignore[reportMissingTypeStubs]
 
 
 class SteamGame:
     def __init__(self, appid: str, installdir: str):
-        self.appid = appid
-        self.installdir = installdir
+        self.appid: str = appid
+        self.installdir: str = installdir
 
+    @override
     def __repr__(self):
         return str(self)
 
+    @override
     def __str__(self):
         return "{} ({})".format(self.appid, self.installdir)
 
@@ -73,9 +75,11 @@ class LibraryFolder:
                 )
                 continue
 
+    @override
     def __repr__(self):
         return str(self)
 
+    @override
     def __str__(self):
         return "LibraryFolder at {}: {}".format(self.path, self.games)
 

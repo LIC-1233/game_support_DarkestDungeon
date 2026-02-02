@@ -32,11 +32,16 @@ from ..config import (
 from ..utils.logger import logger
 from .constants import COLUMNS, ColumnType, WidthType
 from .data_types import ModSyncInfo2, PostLoadAction, SyncStatus
-from .workers import DataLoader, SyncWorker
+from .workers import DataLoader, SyncManager, SyncWorker
 
 
 class SyncProgressDialog(QDialog):
-    def __init__(self, manager, organizer: mobase.IOrganizer, parent=None):
+    def __init__(
+        self,
+        manager: SyncManager,
+        organizer: mobase.IOrganizer,
+        parent: QWidget | None = None,
+    ):
         super().__init__(parent)
         self._manager = manager
         self._organizer: mobase.IOrganizer = organizer
@@ -73,7 +78,9 @@ class SyncProgressDialog(QDialog):
         self.worker = None
         self.btn_cancel.clicked.connect(self.on_cancel)
 
-    def start_sync(self, tasks, organizer: mobase.IOrganizer, plugin_name: str):
+    def start_sync(
+        self, tasks: list[ModSyncInfo2], organizer: mobase.IOrganizer, plugin_name: str
+    ):
         self.worker = SyncWorker(tasks, organizer, plugin_name, self._manager)
         self.worker.request_create_mod.connect(self.on_request_create_mod)
         self._organizer = organizer  # 保存引用
@@ -190,30 +197,32 @@ class SyncTableModel(QAbstractTableModel):
         ):
             # 目标列 (右侧)
             if is_target_side:
-                if item._cached_pixmap2:
-                    return item._cached_pixmap2
+                if item.cached_pixmap2:
+                    return item.cached_pixmap2
 
                 # 缓存未命中，开始加载
 
-                icon_path = column.value_getter(item)
+                icon_val = column.value_getter(item)
+                # 过滤掉 SyncStatus 类型以满足类型检查，因为 ICON 列不会返回 SyncStatus
+                icon_path = icon_val if not isinstance(icon_val, SyncStatus) else None
                 pixmap = self._load_and_scale_icon(icon_path)
 
                 # 如果需要置灰
                 if item.status == SyncStatus.SYNCABLE:
                     pixmap = self._make_pixmap_grayscale(pixmap)
 
-                item._cached_pixmap2 = pixmap
+                item.cached_pixmap2 = pixmap
                 return pixmap
 
             # 源列 (左侧)
             else:
-                if item._cached_pixmap1:
-                    return item._cached_pixmap1
+                if item.cached_pixmap1:
+                    return item.cached_pixmap1
 
                 if not item.source_info:
                     return QPixmap()
                 pixmap = self._load_and_scale_icon(item.source_info.icon)
-                item._cached_pixmap1 = pixmap
+                item.cached_pixmap1 = pixmap
                 return pixmap
 
         return None
@@ -221,8 +230,8 @@ class SyncTableModel(QAbstractTableModel):
     def refresh_row(self, row: int):
         """清除缓存并通知视图更新"""
         item = self._data[row]
-        item._cached_pixmap1 = None
-        item._cached_pixmap2 = None
+        item.cached_pixmap1 = None
+        item.cached_pixmap2 = None
 
         # 发送 dataChanged 信号，通知 View 重新请求该行数据
         top_left = self.index(row, 0)

@@ -1,3 +1,4 @@
+from typing import Any
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from pathlib import Path
@@ -25,7 +26,7 @@ class ModXmlData:
     title: str = "无名称"
     description: str = "无描述"
     versions: tuple[int, int, int] = (0, 0, 0)
-    tags: list[str] = field(default_factory=list)
+    tags: list[str] = field(default_factory=list[str])
     published_file_id: str = "0"
 
 
@@ -63,19 +64,19 @@ class ModSyncInfo2:
     mo_info: MoModInfo
     status: SyncStatus
     source_info: SourceModInfo | None = None
-    _cached_pixmap1: QPixmap | None = None  # 缓存源图标
-    _cached_pixmap2: QPixmap | None = None  # 缓存目标图标
+    cached_pixmap1: QPixmap | None = None  # 缓存源图标
+    cached_pixmap2: QPixmap | None = None  # 缓存目标图标
 
-    def update(self, **kwargs):
+    def update(self, **kwargs: Any):
         for key, value in kwargs.items():
             if hasattr(self, key):
                 setattr(self, key, value)
                 # 如果路径改变了，清空缓存以便重新加载
                 if key in ["source_info", "mo_info", "status"]:
                     if key == "source_info":
-                        self._cached_pixmap1 = None
+                        self.cached_pixmap1 = None
                     if key == "mo_info":
-                        self._cached_pixmap2 = None
+                        self.cached_pixmap2 = None
                     if key == "status":
                         self._cached_pixmap2_gray = None
             else:

@@ -15,4 +15,5 @@ dependencies = [
 dev = ["mobase-stubs==2.5.2", "types-psutil>=7.0.0.20250401"]
 
 [tool.pyright]
+typeCheckingMode = "standard"
 reportMissingModuleSource = false
