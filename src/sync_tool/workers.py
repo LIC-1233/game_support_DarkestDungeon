@@ -3,7 +3,8 @@ from pathlib import Path
 from time import time
 
 import mobase
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import QObject, QRunnable, QThread, pyqtSignal
+from PyQt6.QtGui import QImage
 
 from ..utils.logger import logger
 from .constants import (
@@ -266,6 +267,7 @@ class SyncWorker(QThread):
             if self.isInterruptionRequested() or self._is_cancelled:
                 break
             source_status = task.status
+            # TODO: 没法持久化存储，想办法存在plugin_setting
             task.status = SyncStatus.SYNCFAILED  # 默认失败，成功后改为SUCCESS
             if self._is_cancelled:
                 break
@@ -408,3 +410,55 @@ class DataLoader(QThread):
         except Exception as e:
             logger.error(f"数据加载出错: {e}")
             self.data_loaded.emit([])  # 出错发个空列表防止死等
+
+
+class IconLoaderSignals(QObject):
+    """图标加载完成信号
+    
+    由于 QRunnable 不继承 QObject，无法直接发送信号，
+    因此使用此辅助类来发送信号。
+    """
+    # (row, is_target_side, QImage)
+    finished = pyqtSignal(int, bool, QImage)
+
+
+class IconLoaderRunnable(QRunnable):
+    """异步图标加载任务
+    
+    在线程池中执行图标加载，加载完成后通过信号通知UI线程。
+    """
+    
+    def __init__(
+        self, 
+        row: int, 
+        icon_path: Path | str | None, 
+        is_target_side: bool,
+        signals: IconLoaderSignals,
+        size: tuple[int, int] = (128, 128)
+    ):
+        super().__init__()
+        self.row = row
+        self.icon_path = icon_path
+        self.is_target_side = is_target_side
+        self.signals = signals
+        self.size = size
+    
+    def run(self):
+        """在后台线程中加载图标"""
+        image = QImage()
+        
+        if self.icon_path:
+            path_obj = Path(self.icon_path)
+            if path_obj.exists():
+                image = QImage(str(path_obj))
+                if not image.isNull():
+                    from PyQt6.QtCore import Qt
+                    image = image.scaled(
+                        self.size[0],
+                        self.size[1],
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+        
+        # 发送完成信号
+        self.signals.finished.emit(self.row, self.is_target_side, image)

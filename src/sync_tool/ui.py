@@ -3,8 +3,9 @@ from PyQt6.QtCore import (
     QAbstractTableModel,
     QModelIndex,
     Qt,
+    QThreadPool,
 )
-from PyQt6.QtGui import QColor, QPixmap
+from PyQt6.QtGui import QColor, QImage, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -27,11 +28,18 @@ from ..config import (
     SYNC_TOOL_TABLE_STYLE,
     SYNC_TOOL_WINDOW_TITLE_STYLE,
 )
-from ..utils.image_utils import load_and_scale_icon, make_pixmap_grayscale
+from ..utils.image_utils import make_pixmap_grayscale
 from ..utils.logger import logger
 from .data_types import ModSyncInfo2, PostLoadAction, SyncStatus
 from .ui_config import COLUMNS, ColumnType, WidthType
-from .workers import DataLoader, ModCreationContext, SyncManager, SyncWorker
+from .workers import (
+    DataLoader,
+    IconLoaderRunnable,
+    IconLoaderSignals,
+    ModCreationContext,
+    SyncManager,
+    SyncWorker,
+)
 
 
 class SyncProgressDialog(QDialog):
@@ -156,6 +164,12 @@ class SyncTableModel(QAbstractTableModel):
         super().__init__(parent)
         self._data = data
         self._headers = [col.header for col in COLUMNS]
+        
+        # 图标异步加载相关
+        self._thread_pool: QThreadPool = QThreadPool.globalInstance()  # type: ignore[assignment]
+        self._icon_signals = IconLoaderSignals()
+        self._icon_signals.finished.connect(self._on_icon_loaded)
+        self._loading_icons: set[tuple[int, bool]] = set()  # 跟踪正在加载的图标
 
     def rowCount(self, parent=QModelIndex()):
         return len(self._data)
@@ -204,7 +218,7 @@ class SyncTableModel(QAbstractTableModel):
                 return ""
             return str(value)
 
-        # --- 3. 处理图标 (优化核心) ---
+        # --- 3. 处理图标 (异步加载) ---
         elif (
             role == Qt.ItemDataRole.DecorationRole
             and column.col_type == ColumnType.ICON
@@ -214,19 +228,11 @@ class SyncTableModel(QAbstractTableModel):
                 if item.cached_pixmap2:
                     return item.cached_pixmap2
 
-                # 缓存未命中，开始加载
-
+                # 缓存未命中，提交异步加载任务
                 icon_val = column.value_getter(item)
-                # 过滤掉 SyncStatus 类型以满足类型检查，因为 ICON 列不会返回 SyncStatus
                 icon_path = icon_val if not isinstance(icon_val, SyncStatus) else None
-                pixmap = load_and_scale_icon(icon_path)
-
-                # 如果需要置灰
-                if item.status == SyncStatus.SYNCABLE:
-                    pixmap = make_pixmap_grayscale(pixmap)
-
-                item.cached_pixmap2 = pixmap
-                return pixmap
+                self._submit_icon_load(row, icon_path, is_target_side=True)
+                return QPixmap()  # 返回空图标作为占位符
 
             # 源列 (左侧)
             else:
@@ -235,11 +241,60 @@ class SyncTableModel(QAbstractTableModel):
 
                 if not item.source_info:
                     return QPixmap()
-                pixmap = load_and_scale_icon(item.source_info.icon)
-                item.cached_pixmap1 = pixmap
-                return pixmap
+                self._submit_icon_load(row, item.source_info.icon, is_target_side=False)
+                return QPixmap()  # 返回空图标作为占位符
 
         return None
+
+    def _submit_icon_load(self, row: int, icon_path, is_target_side: bool):
+        """提交异步图标加载任务"""
+        key = (row, is_target_side)
+        if key in self._loading_icons:
+            return  # 已在加载中，不重复提交
+        
+        self._loading_icons.add(key)
+        runnable = IconLoaderRunnable(
+            row=row,
+            icon_path=icon_path,
+            is_target_side=is_target_side,
+            signals=self._icon_signals,
+        )
+        self._thread_pool.start(runnable)
+
+    def _on_icon_loaded(self, row: int, is_target_side: bool, image: QImage):
+        """图标加载完成回调 (在UI线程中执行)"""
+        key = (row, is_target_side)
+        self._loading_icons.discard(key)
+        
+        if row >= len(self._data):
+            return  # 行已不存在
+        
+        item = self._data[row]
+        pixmap = QPixmap.fromImage(image) if not image.isNull() else QPixmap()
+        
+        if is_target_side:
+            # 如果需要置灰
+            if item.status == SyncStatus.SYNCABLE:
+                pixmap = make_pixmap_grayscale(pixmap)
+            item.cached_pixmap2 = pixmap
+        else:
+            item.cached_pixmap1 = pixmap
+        
+        # 通知视图更新该单元格
+        # 找到图标列的索引
+        icon_col = None
+        for i, col in enumerate(COLUMNS):
+            if col.col_type == ColumnType.ICON:
+                if is_target_side and "2" in col.field:
+                    icon_col = i
+                    break
+                elif not is_target_side and "2" not in col.field:
+                    icon_col = i
+                    break
+        
+        if icon_col is not None:
+            idx = self.index(row, icon_col)
+            self.dataChanged.emit(idx, idx, [Qt.ItemDataRole.DecorationRole])
 
     def refresh_row(self, row: int):
         """清除缓存并通知视图更新"""
