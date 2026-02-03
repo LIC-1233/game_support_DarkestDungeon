@@ -29,6 +29,7 @@ from ..config import (
     SYNC_TOOL_TABLE_STYLE,
     SYNC_TOOL_WINDOW_TITLE_STYLE,
 )
+from ..utils.image_utils import load_and_scale_icon, make_pixmap_grayscale
 from ..utils.logger import logger
 from .constants import COLUMNS, ColumnType, WidthType
 from .data_types import ModSyncInfo2, PostLoadAction, SyncStatus
@@ -205,11 +206,11 @@ class SyncTableModel(QAbstractTableModel):
                 icon_val = column.value_getter(item)
                 # 过滤掉 SyncStatus 类型以满足类型检查，因为 ICON 列不会返回 SyncStatus
                 icon_path = icon_val if not isinstance(icon_val, SyncStatus) else None
-                pixmap = self._load_and_scale_icon(icon_path)
+                pixmap = load_and_scale_icon(icon_path)
 
                 # 如果需要置灰
                 if item.status == SyncStatus.SYNCABLE:
-                    pixmap = self._make_pixmap_grayscale(pixmap)
+                    pixmap = make_pixmap_grayscale(pixmap)
 
                 item.cached_pixmap2 = pixmap
                 return pixmap
@@ -221,7 +222,7 @@ class SyncTableModel(QAbstractTableModel):
 
                 if not item.source_info:
                     return QPixmap()
-                pixmap = self._load_and_scale_icon(item.source_info.icon)
+                pixmap = load_and_scale_icon(item.source_info.icon)
                 item.cached_pixmap1 = pixmap
                 return pixmap
 
@@ -241,39 +242,6 @@ class SyncTableModel(QAbstractTableModel):
             bottom_right,
             [Qt.ItemDataRole.DecorationRole, Qt.ItemDataRole.DisplayRole],
         )
-
-    def _load_and_scale_icon(self, path: Path | str | None) -> QPixmap:
-        """从磁盘加载并缩放，如果失败返回空 Pixmap"""
-        if not path:
-            return QPixmap()
-
-        path_obj = Path(path)
-        if not path_obj.exists():
-            return QPixmap()
-
-        pixmap = QPixmap(str(path_obj))
-        if pixmap.isNull():
-            return QPixmap()
-
-        # 统一缩放到 128x128
-        return pixmap.scaled(
-            128,
-            128,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-
-    def _make_pixmap_grayscale(self, pixmap: QPixmap) -> QPixmap:
-        """
-        使用 Qt 原生方法进行灰度转换 (比 Python 循环快 100 倍以上)
-        """
-        if pixmap.isNull():
-            return pixmap
-
-        image = pixmap.toImage()
-        # 使用 Qt 内置的灰度转换格式
-        grayscale_image = image.convertToFormat(QImage.Format.Format_Grayscale8)
-        return QPixmap.fromImage(grayscale_image)
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if (
