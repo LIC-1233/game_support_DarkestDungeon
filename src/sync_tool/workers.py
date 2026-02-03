@@ -5,7 +5,7 @@ import mobase
 from PyQt6.QtCore import QMutex, QMutexLocker, QThread, QWaitCondition, pyqtSignal
 
 from ..utils.logger import logger
-from .data_types import ModSyncInfo2, SyncStatus
+from .data_types import ModSyncInfo2, MoModInfo, SyncStatus
 from .logic import SyncManager
 
 
@@ -106,9 +106,7 @@ class SyncWorker(QThread):
             mod_path = Path(mod_interface.absolutePath())
 
             legacy_xml_files = list(mod_path.glob("project_file/*.xml"))
-            legacy_manifest_files = list(
-                mod_path.glob("project_file/*.manifest")
-            )
+            legacy_manifest_files = list(mod_path.glob("project_file/*.manifest"))
             legacy_icon_files = list(mod_path.glob("preview_file/*.png"))
 
             legacy_xml = None
@@ -164,18 +162,14 @@ class SyncWorker(QThread):
             else:
                 source_path_str = None
 
-            if isworkshop and id_val is not None:
-                mod_interface.setPluginSetting(self._plugin_name, "id", id_val)
-            mod_interface.setPluginSetting(
-                self._plugin_name, "isworkshop", isworkshop
+            task.mo_info.id = id_val
+            task.mo_info.isworkshop = isworkshop
+            task.mo_info.timeupdated = timeupdated
+            task.mo_info.source_path = (
+                Path(source_path_str) if source_path_str else None
             )
-            mod_interface.setPluginSetting(
-                self._plugin_name, "timeupdated", timeupdated
-            )
-            if source_path_str:
-                mod_interface.setPluginSetting(
-                    self._plugin_name, "source_path", source_path_str
-                )
+            # 直接保存到插件设置
+            task.mo_info.save_to_plugin_settings(mod_interface, self._plugin_name)
 
             # 5. 更新 task 的 mo_info 信息
             task.mo_info.icon = dst / "preview_icon.png.mohidden"
@@ -322,18 +316,17 @@ class SyncWorker(QThread):
                                 source_path_prefix + task.source_info.path.name
                             )
 
-                            if id:
-                                self._last_created_mod.setPluginSetting(
-                                    self._plugin_name, "id", id
-                                )
-                            self._last_created_mod.setPluginSetting(
-                                self._plugin_name, "isworkshop", isworkshop
+                            # 直接保存到插件设置
+                            mo_mod_info = MoModInfo(
+                                path=dst,
+                                id=id,
+                                name=mod_name,
+                                source_path=Path(source_path),
+                                timeupdated=timeupdated,
+                                isworkshop=isworkshop,
                             )
-                            self._last_created_mod.setPluginSetting(
-                                self._plugin_name, "timeupdated", timeupdated
-                            )
-                            self._last_created_mod.setPluginSetting(
-                                self._plugin_name, "source_path", source_path
+                            mo_mod_info.save_to_plugin_settings(
+                                self._last_created_mod, self._plugin_name
                             )
 
                             dst = Path(self._last_created_mod.absolutePath())

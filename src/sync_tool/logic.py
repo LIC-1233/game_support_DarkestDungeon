@@ -86,66 +86,29 @@ class SyncManager:
             mod_icon_path = mod_path / "preview_icon.png.mohidden"
             mod_xml_path = mod_path / "project.xml.mohidden"
 
-            mod_id = None
-            mod_timeupdated = None
-            mod_isworkshop = None
-            mod_describe = None
-            mod_source_path = None
+            mod_description = None
             mod_icon = mod_icon_path if mod_icon_path.exists() else None
             mod_xml = mod_xml_path if mod_xml_path.exists() else None
 
-            plugin_id = mod_interface.pluginSetting(self.plugin_name, "id")
-            plugin_source_path = mod_interface.pluginSetting(
-                self.plugin_name, "source_path"
+            # 直接从插件设置创建MoModInfo实例
+            mo_mod_info = MoModInfo.from_plugin_settings(
+                mod_interface,
+                self.plugin_name,
+                str(self.workshop_path) if self.workshop_path else "",
+                str(self.local_mods_path),
             )
-            plugin_timeupdated = mod_interface.pluginSetting(
-                self.plugin_name, "timeupdated"
-            )
-            plugin_isworkshop = mod_interface.pluginSetting(
-                self.plugin_name, "isworkshop"
-            )
-
-            if plugin_id:
-                mod_id = str(plugin_id)
-            if plugin_timeupdated:
-                mod_timeupdated = int(str(plugin_timeupdated))
-            if plugin_source_path:
-                assert type(plugin_source_path) is str
-                if plugin_source_path.find("%WORKSHOP%") != -1 and self.workshop_path:
-                    plugin_source_path = plugin_source_path.replace(
-                        "%WORKSHOP%",
-                        str(self.workshop_path),
-                    )
-                if plugin_source_path.find("%LOCAL%") != -1:
-                    plugin_source_path = plugin_source_path.replace(
-                        "%LOCAL%",
-                        str(self.local_mods_path),
-                    )
-                mod_source_path = Path(plugin_source_path)
-            if plugin_isworkshop is not None:
-                mod_isworkshop = (
-                    plugin_isworkshop is False or plugin_isworkshop == "false"
-                )
 
             if mod_xml and mod_xml.exists():
-                _, mod_describe = self._get_xml_data(mod_xml)
+                _, mod_description = self._get_xml_data(mod_xml)
 
-            mo_mods.append(
-                MoModInfo(
-                    id=mod_id,
-                    name=mod_name,
-                    icon=mod_icon or legacy_icon,
-                    path=mod_path,
-                    describe=mod_describe,
-                    source_path=mod_source_path,
-                    timeupdated=mod_timeupdated,
-                    isworkshop=mod_isworkshop,
-                    legacy_id=legacy_id,
-                    legacy_icon=legacy_icon,
-                    legacy_manifest=legacy_manifest,
-                    legacy_isworkshop=legacy_isworkshop,
-                )
-            )
+            mo_mod_info.icon = mod_icon or legacy_icon
+            mo_mod_info.description = mod_description
+            mo_mod_info.legacy_id = legacy_id
+            mo_mod_info.legacy_icon = legacy_icon
+            mo_mod_info.legacy_manifest = legacy_manifest
+            mo_mod_info.legacy_isworkshop = legacy_isworkshop
+
+            mo_mods.append(mo_mod_info)
         return mo_mods
 
     def _scan_local_mods(self) -> list[SourceModInfo]:
@@ -342,7 +305,7 @@ class SyncManager:
                 name=safe_name,
                 icon=source_info.icon,
                 path=mo_path,
-                describe=source_info.description,
+                description=source_info.description,
                 source_path=source_info.path,
                 timeupdated=source_info.timeupdated,
                 isworkshop=False,
@@ -379,7 +342,7 @@ class SyncManager:
                 name=safe_name,
                 icon=source_info.icon,
                 path=mo_path,
-                describe=source_info.description,
+                description=source_info.description,
                 source_path=source_info.path,
                 timeupdated=source_info.timeupdated,
                 isworkshop=True,
