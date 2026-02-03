@@ -6,6 +6,8 @@ from typing import Any
 import mobase
 from PyQt6.QtGui import QPixmap
 
+from .constants import TOKEN_LOCAL, TOKEN_WORKSHOP
+
 
 class PostLoadAction(Enum):
     NONE = auto()  # 仅刷新显示
@@ -84,14 +86,14 @@ class MoModInfo:
             str(plugin_source_path_raw) if plugin_source_path_raw is not None else None
         )
         if plugin_source_path:
-            if plugin_source_path.find("%WORKSHOP%") != -1 and workshop_path:
+            if plugin_source_path.find(TOKEN_WORKSHOP) != -1 and workshop_path:
                 plugin_source_path = plugin_source_path.replace(
-                    "%WORKSHOP%",
+                    TOKEN_WORKSHOP,
                     str(workshop_path),
                 )
-            if plugin_source_path.find("%LOCAL%") != -1:
+            if plugin_source_path.find(TOKEN_LOCAL) != -1:
                 plugin_source_path = plugin_source_path.replace(
-                    "%LOCAL%",
+                    TOKEN_LOCAL,
                     str(local_mods_path),
                 )
                 plugin_source_path = Path(plugin_source_path)

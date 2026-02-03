@@ -8,6 +8,12 @@ import mobase
 from ..game_basic import DarkestDungeonGameBasic
 from ..utils.logger import logger
 from ..utils.steam_utils import find_workshop_data, find_workshop_path
+from .constants import (
+    DEFAULT_MOD_NAME,
+    LEGACY_ICON_PATTERN,
+    LEGACY_MANIFEST_PATTERN,
+    LEGACY_XML_PATTERN,
+)
 from .data_types import (
     ModSyncInfo2,
     ModXmlData,
@@ -53,9 +59,9 @@ class SyncManager:
             legacy_icon: Path | None = None
             legacy_manifest: str | None = None
 
-            legacy_xml_files = list(mod_path.glob("project_file/*.xml"))
-            legacy_manifest_files = list(mod_path.glob("project_file/*.manifest"))
-            legacy_icon_files = list(mod_path.glob("preview_file/*.png"))
+            legacy_xml_files = list(mod_path.glob(LEGACY_XML_PATTERN))
+            legacy_manifest_files = list(mod_path.glob(LEGACY_MANIFEST_PATTERN))
+            legacy_icon_files = list(mod_path.glob(LEGACY_ICON_PATTERN))
 
             if legacy_xml_files:
                 legacy_xml_file_name = legacy_xml_files[0].name
@@ -297,7 +303,7 @@ class SyncManager:
             existing_ids.add(next_id)  # 标记为已用
 
             safe_name = re.sub(
-                r'[\\\/:*?"<>|]', "_", source_info.name or "Unnamed_Mod"
+                r'[\\\/:*?"<>|]', "_", source_info.name or DEFAULT_MOD_NAME
             ).strip()
             mo_path = self.mods_root / safe_name
             mo_info = MoModInfo(
@@ -334,7 +340,7 @@ class SyncManager:
                 continue
 
             safe_name = re.sub(
-                r'[\\\/:*?"<>|]', "_", source_info.name or "Unnamed_Mod"
+                r'[\\\/:*?"<>|]', "_", source_info.name or DEFAULT_MOD_NAME
             ).strip()
             mo_path = self.mods_root / safe_name
             mo_info = MoModInfo(

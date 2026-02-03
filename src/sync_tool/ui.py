@@ -1,12 +1,10 @@
-from pathlib import Path
-
 import mobase
 from PyQt6.QtCore import (
     QAbstractTableModel,
     QModelIndex,
     Qt,
 )
-from PyQt6.QtGui import QColor, QImage, QPixmap
+from PyQt6.QtGui import QColor, QPixmap
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,

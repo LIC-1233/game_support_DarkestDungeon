@@ -5,6 +5,11 @@ import mobase
 from PyQt6.QtCore import QMutex, QMutexLocker, QThread, QWaitCondition, pyqtSignal
 
 from ..utils.logger import logger
+from .constants import (
+    LEGACY_ICON_PATTERN,
+    LEGACY_MANIFEST_PATTERN,
+    LEGACY_XML_PATTERN,
+)
 from .data_types import ModSyncInfo2, MoModInfo, SyncStatus
 from .logic import SyncManager
 
@@ -105,9 +110,9 @@ class SyncWorker(QThread):
 
             mod_path = Path(mod_interface.absolutePath())
 
-            legacy_xml_files = list(mod_path.glob("project_file/*.xml"))
-            legacy_manifest_files = list(mod_path.glob("project_file/*.manifest"))
-            legacy_icon_files = list(mod_path.glob("preview_file/*.png"))
+            legacy_xml_files = list(mod_path.glob(LEGACY_XML_PATTERN))
+            legacy_manifest_files = list(mod_path.glob(LEGACY_MANIFEST_PATTERN))
+            legacy_icon_files = list(mod_path.glob(LEGACY_ICON_PATTERN))
 
             legacy_xml = None
             legacy_manifest = None

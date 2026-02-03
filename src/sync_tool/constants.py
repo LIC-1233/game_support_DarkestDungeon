@@ -4,6 +4,18 @@ from typing import Any, Callable
 
 from .data_types import ModSyncInfo2
 
+# Placeholder tokens
+TOKEN_WORKSHOP = "%WORKSHOP%"
+TOKEN_LOCAL = "%LOCAL%"
+
+# Legacy patterns
+LEGACY_XML_PATTERN = "project_file/*.xml"
+LEGACY_MANIFEST_PATTERN = "project_file/*.manifest"
+LEGACY_ICON_PATTERN = "preview_file/*.png"
+
+# Default values
+DEFAULT_MOD_NAME = "Unnamed_Mod"
+
 
 class ColumnType(Enum):
     TEXT = auto()  # 普通文本/ID
