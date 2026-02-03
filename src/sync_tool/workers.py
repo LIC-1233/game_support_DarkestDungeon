@@ -279,6 +279,7 @@ class SyncWorker(QThread):
             # ========================================================
             # 使用organizer创建mod (针对 SYNCABLE 情况或需要新建的情况)
             # ========================================================
+            # TODO: 更新不需要重新创建mod
 
             if task.source_info is None or task.mo_info is None:
                 self.error_occurred.emit(f"任务信息不完整，跳过 ID: {task.id}")
