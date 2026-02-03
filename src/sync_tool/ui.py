@@ -31,7 +31,7 @@ from ..utils.image_utils import load_and_scale_icon, make_pixmap_grayscale
 from ..utils.logger import logger
 from .data_types import ModSyncInfo2, PostLoadAction, SyncStatus
 from .ui_config import COLUMNS, ColumnType, WidthType
-from .workers import DataLoader, SyncManager, SyncWorker
+from .workers import DataLoader, ModCreationContext, SyncManager, SyncWorker
 
 
 class SyncProgressDialog(QDialog):
@@ -81,7 +81,10 @@ class SyncProgressDialog(QDialog):
         self, tasks: list[ModSyncInfo2], organizer: mobase.IOrganizer, plugin_name: str
     ):
         self.worker = SyncWorker(tasks, organizer, plugin_name, self._manager)
-        self.worker.request_create_mod.connect(self.on_request_create_mod)
+        self.worker.request_create_mod.connect(
+            self.on_request_create_mod,
+            type=Qt.ConnectionType.BlockingQueuedConnection,  # type: ignore
+        )
         self._organizer = organizer  # 保存引用
         # 连接信号
         self.worker.progress_total.connect(self.update_total)
@@ -92,21 +95,19 @@ class SyncProgressDialog(QDialog):
 
         self.worker.start()
 
-    def on_request_create_mod(self, name):
+    def on_request_create_mod(self, ctx: ModCreationContext):
         """在主线程中安全执行"""
         try:
+            self.lbl_status.setText(f"正在创建 Mod: {ctx.name}...")
             mod_interface: mobase.IModInterface = self._organizer.createMod(
-                mobase.GuessedString(name)
+                mobase.GuessedString(ctx.name)
             )
-            if self.worker:
-                self.worker.receive_mod_path(mod_interface)
-            else:
-                raise RuntimeError("SyncWorker 未初始化，无法接收 Mod 路径")
             if mod_interface:
-                # 将结果喂回给 worker
-                self.worker.receive_mod_path(mod_interface)
+                ctx.mod_interface = mod_interface
+                ctx.success = True
             else:
-                self.worker.receive_mod_path(None)  # 失败也要唤醒，防止死等
+                ctx.success = False
+                ctx.error_msg = "Organizer 返回了空的 Mod 接口"
         except Exception as e:
             self.on_error(str(e))
 
@@ -120,11 +121,25 @@ class SyncProgressDialog(QDialog):
         self.bar_current.setValue(current)
 
     def on_cancel(self):
+        """
+        [安全取消]
+        注意：当使用 BlockingQueuedConnection 时，千万不要在这里调用 self.worker.wait()！
+        """
         if self.worker and self.worker.isRunning():
+            self.lbl_status.setText("正在停止任务...")
+            self.btn_cancel.setEnabled(False)  # 禁用按钮防止重复点击
+
+            # 1. 发送中断请求
             self.worker.cancel()
-            self.lbl_status.setText("正在取消...")
-            self.worker.wait()
-        self.reject()
+
+            # 2. 我们不在这里 wait()，而是让 worker 在下一次循环检查时自行退出
+            # 退出后会触发 finished_all -> self.accept() 关闭窗口
+            # 或者是 finished 信号（QThread 自带）
+
+            # 如果想更稳妥，可以手动连接 worker 的 finished 信号来关闭
+            # (但在 start_sync 中我们已经连接了 finished_all -> accept)
+        else:
+            self.reject()
 
     def on_error(self, msg):
         QMessageBox.critical(self, "错误", msg)

@@ -2,7 +2,7 @@ import shutil
 from pathlib import Path
 
 import mobase
-from PyQt6.QtCore import QMutex, QMutexLocker, QThread, QWaitCondition, pyqtSignal
+from PyQt6.QtCore import QThread, pyqtSignal
 
 from ..utils.logger import logger
 from .constants import (
@@ -14,18 +14,27 @@ from .data_types import ModSyncInfo2, MoModInfo, SyncStatus
 from .logic import SyncManager
 
 
+class ModCreationContext:
+    """
+    用于在 Worker 和 Main 线程之间传递数据的简单容器。
+    Worker 创建它并发送给 Main，Main 填充结果，Worker 读取结果。
+    """
+
+    def __init__(self, name: str):
+        self.name = name
+        self.mod_interface: mobase.IModInterface | None = None
+        self.success = False
+        self.error_msg: str | None = None
+
+
 class SyncWorker(QThread):
     # 信号定义
-    progress_total: pyqtSignal = pyqtSignal(
-        int, int
-    )  # (当前处理的文件夹序号, 文件夹总数)
-    progress_current: pyqtSignal = pyqtSignal(
-        int, int
-    )  # (当前文件序号, 当前文件夹文件总数)
-    status_msg: pyqtSignal = pyqtSignal(str)  # 状态栏文字
-    finished_all: pyqtSignal = pyqtSignal()  # 全部完成
-    error_occurred: pyqtSignal = pyqtSignal(str)  # 错误信息
-    request_create_mod: pyqtSignal = pyqtSignal(str)  # 请求主线程创建mod，参数为mod名称
+    progress_total = pyqtSignal(int, int)  # (当前处理的文件夹序号, 文件夹总数)
+    progress_current = pyqtSignal(int, int)  # (当前文件序号, 当前文件夹文件总数)
+    status_msg = pyqtSignal(str)  # 状态栏文字
+    finished_all = pyqtSignal()  # 全部完成
+    error_occurred = pyqtSignal(str)  # 错误信息
+    request_create_mod = pyqtSignal(object)  # 请求主线程创建mod，参数为mod名称
 
     def __init__(
         self,
@@ -45,17 +54,6 @@ class SyncWorker(QThread):
         self._plugin_name = plugin_name
         self._manager = manager
         self._is_cancelled = False
-
-        # 同步控制
-        self.mutex = QMutex()
-        self.condition = QWaitCondition()
-        self._last_created_mod: mobase.IModInterface | None = None
-
-    def receive_mod_path(self, mod: mobase.IModInterface):
-        """主线程调用此方法传递结果并唤醒子线程"""
-        with QMutexLocker(self.mutex):
-            self._last_created_mod = mod
-            self.condition.wakeOne()
 
     def _handle_outdated_sync(self, task: ModSyncInfo2) -> SyncStatus | None:
         """
@@ -303,78 +301,66 @@ class SyncWorker(QThread):
             if mod_name:
                 try:
                     # 主线程创建新的mod
-                    with QMutexLocker(self.mutex):
-                        self._last_created_mod = None
-                        self.request_create_mod.emit(mod_name)
-                        if not self.condition.wait(self.mutex, 3000000):
-                            self.error_occurred.emit("创建 Mod 超时，主线程未响应")
-                            continue
-                        if self._last_created_mod:
-                            # 更新dst为目标路径
-                            id = task.mo_info.id
-                            isworkshop = id is not None
-                            timeupdated = task.mo_info.timeupdated or 0
-                            source_path_prefix = (
-                                "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
-                            )
-                            source_path = (
-                                source_path_prefix + task.source_info.path.name
-                            )
+                    ctx = ModCreationContext(mod_name)
+                    self.request_create_mod.emit(ctx)
+                    if self.isInterruptionRequested() or self._is_cancelled:
+                        break
+                    if ctx.success and ctx.mod_interface:
+                        self._last_created_mod = ctx.mod_interface
+                        # 更新dst为目标路径
+                        id = task.mo_info.id
+                        isworkshop = id is not None
+                        timeupdated = task.mo_info.timeupdated or 0
+                        source_path_prefix = "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
+                        source_path = source_path_prefix + task.source_info.path.name
 
-                            # 直接保存到插件设置
-                            mo_mod_info = MoModInfo(
-                                path=dst,
-                                id=id,
-                                name=mod_name,
-                                source_path=Path(source_path),
-                                timeupdated=timeupdated,
-                                isworkshop=isworkshop,
-                            )
-                            mo_mod_info.save_to_plugin_settings(
-                                self._last_created_mod, self._plugin_name
-                            )
+                        # 直接保存到插件设置
+                        mo_mod_info = MoModInfo(
+                            path=dst,
+                            id=id,
+                            name=mod_name,
+                            source_path=Path(source_path),
+                            timeupdated=timeupdated,
+                            isworkshop=isworkshop,
+                        )
+                        mo_mod_info.save_to_plugin_settings(
+                            self._last_created_mod, self._plugin_name
+                        )
 
-                            dst = Path(self._last_created_mod.absolutePath())
-                            mod_name = self._last_created_mod.name()
+                        dst = Path(self._last_created_mod.absolutePath())
+                        mod_name = self._last_created_mod.name()
 
-                            # 应用元数据
-                            project_xml = src / "project.xml"
-                            if project_xml.exists():
-                                mod_xml_data = self._manager.parse_project_xml(
-                                    project_xml
+                        # 应用元数据
+                        project_xml = src / "project.xml"
+                        if project_xml.exists():
+                            mod_xml_data = self._manager.parse_project_xml(project_xml)
+
+                            # set version
+                            if not self._last_created_mod.version().isValid():
+                                self._last_created_mod.setVersion(
+                                    mobase.VersionInfo(*mod_xml_data.versions)
                                 )
 
-                                # set version
-                                if not self._last_created_mod.version().isValid():
-                                    self._last_created_mod.setVersion(
-                                        mobase.VersionInfo(*mod_xml_data.versions)
-                                    )
+                            # add categories
+                            if not self._last_created_mod.categories():
+                                for tag in mod_xml_data.tags:
+                                    if tag not in self._last_created_mod.categories():
+                                        self._last_created_mod.addCategory(str(tag))
 
-                                # add categories
-                                if not self._last_created_mod.categories():
-                                    for tag in mod_xml_data.tags:
-                                        if (
-                                            tag
-                                            not in self._last_created_mod.categories()
-                                        ):
-                                            self._last_created_mod.addCategory(str(tag))
+                            # set url
+                            if not self._last_created_mod.url() and isworkshop:
+                                self._last_created_mod.setUrl(
+                                    f"https://steamcommunity.com/sharedfiles/filedetails/?id={mod_xml_data.published_file_id}"
+                                )
 
-                                # set url
-                                if not self._last_created_mod.url() and isworkshop:
-                                    self._last_created_mod.setUrl(
-                                        f"https://steamcommunity.com/sharedfiles/filedetails/?id={mod_xml_data.published_file_id}"
-                                    )
-
-                            # 更新task的path2
-                            task.mo_info.path = dst
-                            task.mo_info.name = mod_name
-                            logger.info(f"创建新mod: {mod_name}, 路径: {dst}")
-                        else:
-                            logger.info(
-                                f"用户取消或无法创建 Mod: {mod_name}，跳过该任务"
-                            )
-                            task.status = source_status  # 恢复原状态
-                            continue
+                        # 更新task的path2
+                        task.mo_info.path = dst
+                        task.mo_info.name = mod_name
+                        logger.info(f"创建新mod: {mod_name}, 路径: {dst}")
+                    else:
+                        logger.info(f"用户取消或无法创建 Mod: {mod_name}，跳过该任务")
+                        task.status = source_status  # 恢复原状态
+                        continue
                 except Exception as e:
                     self.error_occurred.emit(f"创建mod出错: {str(e)}")
                     continue
@@ -400,7 +386,7 @@ class SyncWorker(QThread):
 
 class DataLoader(QThread):
     # 定义信号：任务完成时发送数据列表
-    data_loaded: pyqtSignal = pyqtSignal(list)
+    data_loaded = pyqtSignal(list)
 
     def __init__(self, manager_instance: SyncManager):
         super().__init__()
