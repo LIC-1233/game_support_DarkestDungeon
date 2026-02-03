@@ -29,8 +29,8 @@ from ..config import (
 )
 from ..utils.image_utils import load_and_scale_icon, make_pixmap_grayscale
 from ..utils.logger import logger
-from .constants import COLUMNS, ColumnType, WidthType
 from .data_types import ModSyncInfo2, PostLoadAction, SyncStatus
+from .ui_config import COLUMNS, ColumnType, WidthType
 from .workers import DataLoader, SyncManager, SyncWorker
 
 
