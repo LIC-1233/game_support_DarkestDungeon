@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -370,6 +371,7 @@ class SyncManager:
 
     def get_last_mtime(self, path: Path) -> int:
         """高效获取文件夹内最后修改时间 (Unix时间戳)"""
+        start_time = time.perf_counter()
         max_mtime = 0
         try:
             for entry in os.scandir(path):
@@ -380,6 +382,8 @@ class SyncManager:
                     max_mtime = max(max_mtime, self.get_last_mtime(Path(entry.path)))
         except PermissionError:
             logger.warning(f"无权访问路径: {path}")
+        elapsed = time.perf_counter() - start_time
+        logger.debug(f"扫描路径 {path} 耗时: {elapsed:.4f}s")
         return max_mtime
 
     def parse_project_xml(self, xml_path: Path) -> ModXmlData:
