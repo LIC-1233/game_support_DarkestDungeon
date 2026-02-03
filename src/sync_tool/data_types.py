@@ -9,6 +9,53 @@ from PyQt6.QtGui import QPixmap
 from .constants import TOKEN_LOCAL, TOKEN_WORKSHOP
 
 
+def _get_str_setting(
+    mod_interface: mobase.IModInterface, plugin_name: str, key: str
+) -> str | None:
+    """获取字符串类型的插件设置"""
+    raw = mod_interface.pluginSetting(plugin_name, key)
+    return str(raw) if raw is not None else None
+
+
+def _get_int_setting(
+    mod_interface: mobase.IModInterface, plugin_name: str, key: str
+) -> int | None:
+    """获取整数类型的插件设置"""
+    raw = mod_interface.pluginSetting(plugin_name, key)
+    return int(str(raw)) if raw is not None else None
+
+
+def _get_bool_setting(
+    mod_interface: mobase.IModInterface, plugin_name: str, key: str, default: bool
+) -> bool:
+    """获取布尔类型的插件设置
+
+    处理可能返回的字符串 "True"/"False" 情况
+    """
+    raw = mod_interface.pluginSetting(plugin_name, key)
+    if raw is None:
+        return default
+    # 处理字符串形式的布尔值
+    if isinstance(raw, str):
+        return raw.lower() == "true"
+    return bool(raw)
+
+
+def _get_optional_bool_setting(
+    mod_interface: mobase.IModInterface, plugin_name: str, key: str
+) -> bool | None:
+    """获取可选的布尔类型插件设置
+
+    处理可能返回的字符串 "True"/"False" 情况
+    """
+    raw = mod_interface.pluginSetting(plugin_name, key)
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        return raw.lower() == "true"
+    return bool(raw)
+
+
 class PostLoadAction(Enum):
     NONE = auto()  # 仅刷新显示
     SYNC_ALL = auto()  # 刷新后执行全部同步
@@ -75,43 +122,26 @@ class MoModInfo:
         Returns:
             MoModInfo 实例
         """
-        # 加载配置设置并进行类型转换
-        plugin_id_raw = mod_interface.pluginSetting(plugin_name, cls._CONFIG_KEY_ID)
-        plugin_id = str(plugin_id_raw) if plugin_id_raw is not None else None
-
-        plugin_source_path_raw = mod_interface.pluginSetting(
-            plugin_name, cls._CONFIG_KEY_SOURCE_PATH
-        )
-        plugin_source_path = (
-            str(plugin_source_path_raw) if plugin_source_path_raw is not None else None
+        # 加载配置设置
+        plugin_id = _get_str_setting(mod_interface, plugin_name, cls._CONFIG_KEY_ID)
+        plugin_source_path = _get_str_setting(
+            mod_interface, plugin_name, cls._CONFIG_KEY_SOURCE_PATH
         )
         if plugin_source_path:
-            if plugin_source_path.find(TOKEN_WORKSHOP) != -1 and workshop_path:
+            if TOKEN_WORKSHOP in plugin_source_path and workshop_path:
                 plugin_source_path = plugin_source_path.replace(
-                    TOKEN_WORKSHOP,
-                    str(workshop_path),
+                    TOKEN_WORKSHOP, str(workshop_path)
                 )
-            if plugin_source_path.find(TOKEN_LOCAL) != -1:
+            if TOKEN_LOCAL in plugin_source_path:
                 plugin_source_path = plugin_source_path.replace(
-                    TOKEN_LOCAL,
-                    str(local_mods_path),
+                    TOKEN_LOCAL, str(local_mods_path)
                 )
-                plugin_source_path = Path(plugin_source_path)
 
-        plugin_timeupdated_raw = mod_interface.pluginSetting(
-            plugin_name, cls._CONFIG_KEY_TIMEUPDATED
+        plugin_timeupdated = _get_int_setting(
+            mod_interface, plugin_name, cls._CONFIG_KEY_TIMEUPDATED
         )
-        plugin_timeupdated = (
-            int(str(plugin_timeupdated_raw))
-            if plugin_timeupdated_raw is not None
-            else None
-        )
-
-        plugin_isworkshop_raw = mod_interface.pluginSetting(
-            plugin_name, cls._CONFIG_KEY_ISWORKSHOP
-        )
-        plugin_isworkshop = (
-            bool(plugin_isworkshop_raw) if plugin_isworkshop_raw is not None else None
+        plugin_isworkshop = _get_optional_bool_setting(
+            mod_interface, plugin_name, cls._CONFIG_KEY_ISWORKSHOP
         )
 
         return cls(
