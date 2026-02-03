@@ -449,7 +449,8 @@ class SyncManager:
                 tags=tags,
                 published_file_id=published_file_id,
             )
-        except (ET.ParseError, OSError):
+        except (ET.ParseError, OSError) as e:
+            logger.error(f"解析XML文件失败 {xml_path}: {e}", exc_info=True)
             return ModXmlData()
 
     def _get_xml_data(self, xml_path: Path) -> tuple[str, str]:
