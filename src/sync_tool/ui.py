@@ -394,6 +394,9 @@ class CustomTableView(QTableView):
         self._lock_resize = False
 
 
+# TODO: 这个类目前有点大，后续可以拆分成多个组件，比如 SyncSettingsWidget, SyncTableWidget, SyncActionButtonsWidget 等等，来降低单个类的复杂度。
+# TODO: 目前 SyncUI 直接持有 SyncManager 和 DataLoader 的引用，后续可以考虑引入一个更清晰的 Controller 层来管理它们之间的交互，进一步解耦 UI 和业务逻辑。
+# TODO：后续可以添加更多用户交互功能，比如右键菜单、批量操作、过滤搜索、Tooltips等等，目前先把核心功能做稳。
 class SyncUI(QWidget):
     def __init__(
         self, organizer: mobase.IOrganizer, plugin_name: str, manager, parent=None
@@ -422,6 +425,7 @@ class SyncUI(QWidget):
         settings_layout.setSpacing(20)  # 两个勾选框之间的间距
 
         # 1. 创建勾选框
+        # TODO: 这个功能目前还没有实现，后续添加启动MO2后自动同步相关逻辑
         self.chk_auto_sync = QCheckBox("开启Mod自动同步 (Auto Sync)")
         self.chk_auto_update = QCheckBox("开启Mod自动更新 (Auto Update)")
 

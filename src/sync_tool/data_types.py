@@ -53,8 +53,8 @@ class MoModInfo:
     _CONFIG_KEY_SOURCE_PATH = "source_path"
     _CONFIG_KEY_TIMEUPDATED = "timeupdated"
     _CONFIG_KEY_ISWORKSHOP = "isworkshop"
-    _CONFIG_KEY_AUTO_SYNC_ENABLED = "auto_sync_enabled"
-    _CONFIG_KEY_AUTO_UPDATE_ENABLED = "auto_update_enabled"
+    _CONFIG_KEY_SYNC_ENABLED = "sync_enabled"  # TODO: 这个配置项目前没有使用，可以在后续功能中添加同步忽略相关逻辑
+    _CONFIG_KEY_UPDATE_ENABLED = "update_enabled"  # 同上，暂未使用
 
     @classmethod
     def from_plugin_settings(
