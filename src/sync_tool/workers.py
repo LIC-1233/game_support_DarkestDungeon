@@ -1,5 +1,6 @@
 import shutil
 from pathlib import Path
+from time import time
 
 import mobase
 from PyQt6.QtCore import QThread, pyqtSignal
@@ -218,6 +219,7 @@ class SyncWorker(QThread):
                 dst.mkdir(parents=True, exist_ok=True)
 
             # 3. 开始复制
+            last_emit_time = 0
             for file_idx, file_path in enumerate(all_files):
                 if self.isInterruptionRequested() or self._is_cancelled:
                     return False
@@ -243,7 +245,10 @@ class SyncWorker(QThread):
                 shutil.copy2(file_path, target_file)
 
                 # 更新文件进度条
-                self.progress_current.emit(file_idx + 1, total_files)
+                current_time = time()
+                if current_time - last_emit_time > 0.1:  # Limit to 10fps updates
+                    self.progress_current.emit(file_idx + 1, total_files)
+                    last_emit_time = current_time
 
                 # 稍微sleep一下让UI刷新更丝滑（可选，文件极小时防止太快看不到）
                 # time.sleep(0.001)
