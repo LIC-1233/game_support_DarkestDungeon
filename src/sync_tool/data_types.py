@@ -185,18 +185,3 @@ class ModSyncInfo2:
     source_info: SourceModInfo | None = None
     cached_pixmap1: QPixmap | None = None  # 缓存源图标
     cached_pixmap2: QPixmap | None = None  # 缓存目标图标
-
-    def update(self, **kwargs: Any):
-        for key, value in kwargs.items():
-            if hasattr(self, key):
-                setattr(self, key, value)
-                # 如果路径改变了，清空缓存以便重新加载
-                if key in ["source_info", "mo_info", "status"]:
-                    if key == "source_info":
-                        self.cached_pixmap1 = None
-                    if key == "mo_info":
-                        self.cached_pixmap2 = None
-                    if key == "status":
-                        self._cached_pixmap2_gray = None
-            else:
-                raise AttributeError(f"ModSyncInfo2 没有属性: {key}")
