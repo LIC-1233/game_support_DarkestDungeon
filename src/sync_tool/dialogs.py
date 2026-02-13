@@ -12,7 +12,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .data_types import ModSyncInfo2
+from ..utils.logger import logger
+from .data_types import ModSyncInfo2, MoModInfo
 from .workers import ModCreationContext, SyncManager, SyncWorker
 
 
@@ -67,6 +68,10 @@ class SyncProgressDialog(QDialog):
             self.on_request_create_mod,
             type=Qt.ConnectionType.BlockingQueuedConnection,  # type: ignore
         )
+        self.worker.request_save_settings.connect(
+            self.on_request_save_settings,
+            type=Qt.ConnectionType.QueuedConnection,  # type: ignore
+        )
         self._organizer = organizer  # 保存引用
         # 连接信号
         self.worker.progress_total.connect(self.update_total)
@@ -92,6 +97,25 @@ class SyncProgressDialog(QDialog):
                 ctx.error_msg = "Organizer 返回了空的 Mod 接口"
         except Exception as e:
             self.on_error(str(e))
+
+    def on_request_save_settings(
+        self, mod_interface: mobase.IModInterface, mo_info: MoModInfo
+    ):
+        """在主线程中安全地保存插件设置"""
+        try:
+            if mod_interface:
+                # 调用 MoModInfo 自己的方法，因为现在我们在主线程，这是安全的
+                mo_info.save_to_plugin_settings(
+                    mod_interface, self._manager.plugin_name
+                )
+                logger.info(f"设置已保存到 Mod: {mod_interface}")
+            else:
+                # 这种情况可能发生，如果 mod 刚刚被删除了
+                logger.warning(f"无法找到 Mod 来保存设置: {mod_interface}")
+                pass
+        except Exception as e:
+            # 记录日志，不要弹窗打断流程
+            logger.error(f"Error saving settings for {mod_interface}: {e}")
 
     def update_total(self, current, total):
         self.bar_total.setMaximum(total)

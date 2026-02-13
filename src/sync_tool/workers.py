@@ -16,33 +16,6 @@ from .data_types import ModSyncInfo2, MoModInfo, SyncStatus
 from .logic import SyncManager
 
 
-class MoModInfoAutoSave:
-    """MoModInfo 自动保存上下文管理器，退出时自动保存到插件设置"""
-
-    def __init__(
-        self,
-        mo_info: MoModInfo,
-        mod_interface: mobase.IModInterface,
-        plugin_name: str,
-    ):
-        self.mo_info = mo_info
-        self._mod_interface = mod_interface
-        self._plugin_name = plugin_name
-
-    def __enter__(self) -> MoModInfo:
-        return self.mo_info
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: object,
-    ) -> bool:
-        # 无论是否发生异常都保存
-        self.mo_info.save_to_plugin_settings(self._mod_interface, self._plugin_name)
-        return False
-
-
 class ModCreationContext:
     """
     用于在 Worker 和 Main 线程之间传递数据的简单容器。
@@ -64,6 +37,7 @@ class SyncWorker(QThread):
     finished_all = pyqtSignal()  # 全部完成
     error_occurred = pyqtSignal(str)  # 错误信息
     request_create_mod = pyqtSignal(object)  # 请求主线程创建mod，参数为mod名称
+    request_save_settings = pyqtSignal(object, object)
 
     def __init__(
         self,
@@ -83,9 +57,7 @@ class SyncWorker(QThread):
         self._plugin_name = plugin_name
         self._manager = manager
         self._is_cancelled = False
-        self._current_mod_interface: mobase.IModInterface | None = (
-            None  # 当前处理的mod接口
-        )
+        self._current_mod_interface: mobase.IModInterface | None = None
 
     def _handle_outdated_sync(self, task: ModSyncInfo2) -> SyncStatus | None:
         """
@@ -196,14 +168,17 @@ class SyncWorker(QThread):
                 source_path_str = None
 
             # 5. 更新 task 的 mo_info 信息并自动保存
-            with MoModInfoAutoSave(
-                task.mo_info, mod_interface, self._plugin_name
-            ) as mo:
-                mo.id = id_val
-                mo.isworkshop = isworkshop
-                mo.timeupdated = timeupdated
-                mo.source_path = Path(source_path_str) if source_path_str else None
-                mo.icon = dst / "preview_icon.png.mohidden"
+            task.mo_info.id = id_val
+            task.mo_info.isworkshop = isworkshop
+            task.mo_info.timeupdated = timeupdated
+            task.mo_info.source_path = (
+                Path(source_path_str) if source_path_str else None
+            )
+            task.mo_info.icon = dst / "preview_icon.png.mohidden"
+
+            # [关键] 发送信号给主线程保存，而不是在这里直接调用 save_to_plugin_settings
+            # 注意：mod_name 必须传过去，因为 mo_info.name 可能在某些极端情况下未更新
+            self.request_save_settings.emit(mod_interface, task.mo_info)
 
             # 6. 确定最终状态
             if (
@@ -307,12 +282,7 @@ class SyncWorker(QThread):
                 try:
                     mod_interface = self._organizer.modList().getMod(task.mo_info.name)
                     if mod_interface:
-                        with MoModInfoAutoSave(
-                            task.mo_info, mod_interface, self._plugin_name
-                        ) as mo:
-                            mo.sync_status = (
-                                SyncStatus.SYNCFAILED
-                            )  # 默认失败，成功后改为SUCCESS
+                        self.request_save_settings.emit(mod_interface, task.mo_info)
                 except Exception as e:
                     logger.warning(f"保存同步状态失败: {task.mo_info.name}: {e}")
 
@@ -328,18 +298,9 @@ class SyncWorker(QThread):
                 result_status = self._handle_outdated_sync(task)
                 if result_status is not None:
                     task.mo_info.sync_status = result_status
-                    # 持久化存储同步状态
-                    try:
-                        mod_interface = self._organizer.modList().getMod(
-                            task.mo_info.name
-                        )
-                        if mod_interface:
-                            with MoModInfoAutoSave(
-                                task.mo_info, mod_interface, self._plugin_name
-                            ) as mo:
-                                mo.sync_status = task.mo_info.sync_status
-                    except Exception as e:
-                        logger.warning(f"保存同步状态失败: {task.mo_info.name}: {e}")
+                    # [关键] 发送保存请求
+                    mod_interface = self._organizer.modList().getMod(task.mo_info.name)
+                    self.request_save_settings.emit(mod_interface, task.mo_info)
                 continue
 
             # ========================================================
@@ -395,14 +356,10 @@ class SyncWorker(QThread):
                             logger.warning(f"无法删除 {item}: {e}")
 
                     # 更新 timeupdated 为源的时间戳
-                    with MoModInfoAutoSave(
-                        task.mo_info, mod_interface, self._plugin_name
-                    ) as mo:
-                        mo.timeupdated = task.source_info.timeupdated or 0
-                    self._current_mod_interface = (
-                        mod_interface  # 保存mod接口用于后续状态保存
-                    )
+                    task.mo_info.timeupdated = task.source_info.timeupdated or 0
+                    self.request_save_settings.emit(mod_interface, task.mo_info)
 
+                    self._current_mod_interface = mod_interface
                     logger.info(f"更新mod: {mod_name}, 路径: {dst}")
 
                 except Exception as e:
@@ -415,12 +372,18 @@ class SyncWorker(QThread):
             else:
                 try:
                     # 主线程创建新的mod
+                    logger.info(f"正在创建新mod: {mod_name}")
                     ctx = ModCreationContext(mod_name)
                     self.request_create_mod.emit(ctx)
                     if self.isInterruptionRequested() or self._is_cancelled:
                         break
                     if ctx.success and ctx.mod_interface:
+                        logger.info(f"Mod 创建成功: {mod_name}")
                         self._last_created_mod = ctx.mod_interface
+                        self._current_mod_interface = ctx.mod_interface
+                        mod_name = (
+                            ctx.mod_interface.name()
+                        )  # 获取实际创建的mod名称，防止重名时被修改
                         # 更新dst为目标路径
                         id = task.mo_info.id
                         isworkshop = id is not None
@@ -438,9 +401,11 @@ class SyncWorker(QThread):
                             timeupdated=timeupdated,
                             isworkshop=isworkshop,
                         )
-                        mo_mod_info.save_to_plugin_settings(
-                            self._last_created_mod, self._plugin_name
+                        logger.info(
+                            f"保存插件设置: {mod_name}, id: {id}, timeupdated: {timeupdated}"
                         )
+                        self.request_save_settings.emit(ctx.mod_interface, mo_mod_info)
+                        logger.info(f"插件设置保存完成: {mod_name}")
 
                         dst = Path(self._last_created_mod.absolutePath())
                         mod_name = self._last_created_mod.name()
@@ -471,9 +436,7 @@ class SyncWorker(QThread):
                         # 更新task的path2
                         task.mo_info.path = dst
                         task.mo_info.name = mod_name
-                        self._current_mod_interface = (
-                            self._last_created_mod
-                        )  # 保存mod接口用于后续状态保存
+                        self._current_mod_interface = self._last_created_mod
                         logger.info(f"创建新mod: {mod_name}, 路径: {dst}")
                     else:
                         logger.info(f"用户取消或无法创建 Mod: {mod_name}，跳过该任务")
@@ -488,24 +451,15 @@ class SyncWorker(QThread):
                 task.mo_info.sync_status = SyncStatus.SYNCED
             else:
                 # 复制失败或被取消，保持 SYNCFAILED 状态
-                if not (self.isInterruptionRequested() or self._is_cancelled):
+                if self.isInterruptionRequested() or self._is_cancelled:
                     # 只有在非取消情况下才算真正失败，取消时直接退出循环
-                    pass
-                else:
                     break
 
             # 持久化存储同步状态到插件设置
-            mod_interface_to_save = (
-                self._current_mod_interface or self._last_created_mod
-            )
-            if task.mo_info and mod_interface_to_save:
-                try:
-                    with MoModInfoAutoSave(
-                        task.mo_info, mod_interface_to_save, self._plugin_name
-                    ) as mo:
-                        mo.sync_status = task.mo_info.sync_status
-                except Exception as e:
-                    logger.warning(f"保存同步状态失败: {e}")
+            if task.mo_info:
+                self.request_save_settings.emit(
+                    self._current_mod_interface, task.mo_info
+                )
             self._current_mod_interface = None  # 重置当前mod接口
 
         self.progress_total.emit(total_folders, total_folders)
