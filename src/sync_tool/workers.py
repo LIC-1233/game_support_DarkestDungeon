@@ -70,131 +70,119 @@ class SyncWorker(QThread):
         Returns:
             成功时返回新状态 (SYNCED/UPDATEABLE)，失败时返回 None
         """
-        if task.mo_info is None:
-            self.error_occurred.emit(f"任务信息不完整，跳过 ID: {task.id}")
-            return None
+        if task.mo_info is None or not task.mo_info.path:
+            raise ValueError("任务信息不完整")
 
         # 获取源路径和目标路径
         dst = task.mo_info.path
         mod_name = task.mo_info.name
 
-        if dst is None:
-            self.error_occurred.emit("源路径或目标路径为None")
-            return None
-
         self.status_msg.emit(f"正在升级结构: {mod_name}")
-        try:
-            # 1. 获取现有 Mod 接口 (不需要创建新 Mod)
-            mod_interface = self._organizer.modList().getMod(mod_name)
-            if not mod_interface:
-                self.error_occurred.emit(f"无法找到 Mod: {mod_name}")
-                return None
+        # 1. 获取现有 Mod 接口 (不需要创建新 Mod)
+        mod_interface = self._organizer.modList().getMod(mod_name)
+        if not mod_interface:
+            raise RuntimeError(f"无法找到 Mod: {mod_name}")
 
-            # 2. 复制关键文件 (xml, icon) 并重命名
-            # 只有源文件存在时才复制
-            source_xml = source_icon = source_modfiles = None
-            if task.source_info and task.source_info.path.exists():
-                source_path = task.source_info.path
-                source_files = {
-                    name: (source_path / name)
-                    for name in [
-                        "project.xml",
-                        "preview_icon.png",
-                        "modfiles.txt",
-                    ]
-                    if (source_path / name).exists()
-                }
+        # 2. 复制关键文件 (xml, icon) 并重命名
+        # 只有源文件存在时才复制
+        source_xml = source_icon = source_modfiles = None
+        if task.source_info and task.source_info.path.exists():
+            source_path = task.source_info.path
+            source_files = {
+                name: (source_path / name)
+                for name in [
+                    "project.xml",
+                    "preview_icon.png",
+                    "modfiles.txt",
+                ]
+                if (source_path / name).exists()
+            }
 
-                source_xml = source_files.get("project.xml")
-                source_icon = source_files.get("preview_icon.png")
-                source_modfiles = source_files.get("modfiles.txt")
+            source_xml = source_files.get("project.xml")
+            source_icon = source_files.get("preview_icon.png")
+            source_modfiles = source_files.get("modfiles.txt")
 
-            mod_path = Path(mod_interface.absolutePath())
+        mod_path = Path(mod_interface.absolutePath())
 
-            legacy_xml_files = list(mod_path.glob(LEGACY_XML_PATTERN))
-            legacy_manifest_files = list(mod_path.glob(LEGACY_MANIFEST_PATTERN))
-            legacy_icon_files = list(mod_path.glob(LEGACY_ICON_PATTERN))
+        legacy_xml_files = list(mod_path.glob(LEGACY_XML_PATTERN))
+        legacy_manifest_files = list(mod_path.glob(LEGACY_MANIFEST_PATTERN))
+        legacy_icon_files = list(mod_path.glob(LEGACY_ICON_PATTERN))
 
-            legacy_xml = None
-            legacy_manifest = None
-            legacy_icon = None
-            modfiles_txt = mod_path / "modfiles.txt"
+        legacy_xml = None
+        legacy_manifest = None
+        legacy_icon = None
+        modfiles_txt = mod_path / "modfiles.txt"
 
-            if legacy_xml_files:
-                # 选择最新的 xml 文件
-                legacy_xml = legacy_xml_files[0]
-            if legacy_manifest_files:
-                legacy_manifest = legacy_manifest_files[0]
-            if legacy_icon_files:
-                legacy_icon = legacy_icon_files[0]
+        if legacy_xml_files:
+            # 选择最新的 xml 文件
+            legacy_xml = legacy_xml_files[0]
+        if legacy_manifest_files:
+            legacy_manifest = legacy_manifest_files[0]
+        if legacy_icon_files:
+            legacy_icon = legacy_icon_files[0]
 
-            if legacy_xml:
-                shutil.copy2(legacy_xml, dst / "project.xml.mohidden")
-            elif source_xml:
-                shutil.copy2(source_xml, dst / "project.xml.mohidden")
-            if legacy_icon:
-                shutil.copy2(legacy_icon, dst / "preview_icon.png.mohidden")
-            elif source_icon:
-                shutil.copy2(source_icon, dst / "preview_icon.png.mohidden")
-            if modfiles_txt.exists():
-                shutil.copy2(modfiles_txt, dst / "modfiles.txt.mohidden")
-            elif source_modfiles:
-                shutil.copy2(source_modfiles, dst / "modfiles.txt.mohidden")
+        if legacy_xml:
+            shutil.copy2(legacy_xml, dst / "project.xml.mohidden")
+        elif source_xml:
+            shutil.copy2(source_xml, dst / "project.xml.mohidden")
+        if legacy_icon:
+            shutil.copy2(legacy_icon, dst / "preview_icon.png.mohidden")
+        elif source_icon:
+            shutil.copy2(source_icon, dst / "preview_icon.png.mohidden")
+        if modfiles_txt.exists():
+            shutil.copy2(modfiles_txt, dst / "modfiles.txt.mohidden")
+        elif source_modfiles:
+            shutil.copy2(source_modfiles, dst / "modfiles.txt.mohidden")
 
-            # 3. 删除旧的文件
-            for file in [legacy_xml, legacy_manifest, legacy_icon]:
+        # 3. 删除旧的文件
+        for file in [legacy_xml, legacy_manifest, legacy_icon]:
+            try:
+                if file and file.exists():
+                    file.unlink()
+            except OSError as e:
+                raise RuntimeError(f"无法删除文件 {file}: {e}")
+
+        for folder in [dst / "project_file", dst / "preview_file"]:
+            if folder and folder.exists():
                 try:
-                    if file and file.exists():
-                        file.unlink()
+                    folder.rmdir()
                 except OSError as e:
-                    logger.warning(f"无法删除文件 {file}: {e}")
+                    raise RuntimeError(f"无法删除文件夹 {folder}: {e}")
 
-            for folder in [dst / "project_file", dst / "preview_file"]:
-                try:
-                    if folder and folder.exists():
-                        folder.rmdir()
-                except OSError as e:
-                    logger.warning(f"无法删除文件夹 {folder}: {e}")
+        # 4. 写入新的 Plugin Settings (记录 ID 等)
+        isworkshop = task.mo_info.legacy_isworkshop
+        assert isworkshop is not None
+        id_val = task.mo_info.legacy_id
+        timeupdated = task.mo_info.timeupdated or 0
+        source_path_prefix = "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
+        if task.source_info:
+            source_path_str = source_path_prefix + task.source_info.path.name
+        else:
+            source_path_str = None
 
-            # 4. 写入新的 Plugin Settings (记录 ID 等)
-            isworkshop = task.mo_info.legacy_isworkshop
-            assert isworkshop is not None
-            id_val = task.mo_info.legacy_id
-            timeupdated = task.mo_info.timeupdated or 0
-            source_path_prefix = "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
-            if task.source_info:
-                source_path_str = source_path_prefix + task.source_info.path.name
-            else:
-                source_path_str = None
+        # 5. 更新 task 的 mo_info 信息并自动保存
+        task.mo_info.id = id_val
+        task.mo_info.isworkshop = isworkshop
+        task.mo_info.timeupdated = timeupdated
+        task.mo_info.source_path = Path(source_path_str) if source_path_str else None
+        task.mo_info.icon = dst / "preview_icon.png.mohidden"
 
-            # 5. 更新 task 的 mo_info 信息并自动保存
-            task.mo_info.id = id_val
-            task.mo_info.isworkshop = isworkshop
-            task.mo_info.timeupdated = timeupdated
-            task.mo_info.source_path = (
-                Path(source_path_str) if source_path_str else None
-            )
-            task.mo_info.icon = dst / "preview_icon.png.mohidden"
+        # [关键] 发送信号给主线程保存，而不是在这里直接调用 save_to_plugin_settings
+        # 注意：mod_name 必须传过去，因为 mo_info.name 可能在某些极端情况下未更新
+        self.request_save_settings.emit(mod_interface, task.mo_info)
 
-            # [关键] 发送信号给主线程保存，而不是在这里直接调用 save_to_plugin_settings
-            # 注意：mod_name 必须传过去，因为 mo_info.name 可能在某些极端情况下未更新
-            self.request_save_settings.emit(mod_interface, task.mo_info)
+        # 6. 确定最终状态
+        if (
+            task.source_info
+            and task.source_info.timeupdated
+            and task.source_info.timeupdated > timeupdated
+        ):
+            result_status = SyncStatus.UPDATEABLE
+        else:
+            result_status = SyncStatus.SYNCED
 
-            # 6. 确定最终状态
-            if (
-                task.source_info
-                and task.source_info.timeupdated
-                and task.source_info.timeupdated > timeupdated
-            ):
-                result_status = SyncStatus.UPDATEABLE
-            else:
-                result_status = SyncStatus.SYNCED
-            self.status_msg.emit(f"升级完成: {mod_name}")
-            return result_status
-
-        except Exception as e:
-            self.error_occurred.emit(f"升级出错: {str(e)}")
-            return None
+        self.status_msg.emit(f"升级完成: {mod_name}")
+        return result_status
 
     def _perform_file_copy(self, src: Path, dst: Path) -> bool:
         """
@@ -256,218 +244,203 @@ class SyncWorker(QThread):
             return True
 
         except Exception as e:
-            self.error_occurred.emit(f"复制出错: {str(e)}")
-            return False
+            raise RuntimeError(f"复制文件时出错: {e}")
 
     def run(self):
         total_folders = len(self.tasks)
 
         for i, task in enumerate(self.tasks):
-            if self.isInterruptionRequested() or self._is_cancelled:
-                break
-            source_status = task.mo_info.sync_status
-
-            # ========================================================
-            # 升级失败占位
-            # ========================================================
-            task.mo_info.sync_status = (
-                SyncStatus.SYNCFAILED
-            )  # 默认失败，成功后改为SUCCESS
-
-            if source_status in [
-                SyncStatus.OUTDATED,
-                SyncStatus.UPDATEABLE,
-                SyncStatus.SYNCED,
-            ]:
-                try:
-                    mod_interface = self._organizer.modList().getMod(task.mo_info.name)
-                    if mod_interface:
-                        self.request_save_settings.emit(mod_interface, task.mo_info)
-                except Exception as e:
-                    logger.warning(f"保存同步状态失败: {task.mo_info.name}: {e}")
-
-            if self._is_cancelled:
+            if self._check_cancel():
                 break
 
             self.progress_total.emit(i, total_folders)
 
-            # ========================================================
-            # 处理 "升级" (OUTDATED) 逻辑
-            # ========================================================
-            if source_status == SyncStatus.OUTDATED:
-                result_status = self._handle_outdated_sync(task)
-                if result_status is not None:
-                    task.mo_info.sync_status = result_status
-                    # [关键] 发送保存请求
-                    mod_interface = self._organizer.modList().getMod(task.mo_info.name)
-                    self.request_save_settings.emit(mod_interface, task.mo_info)
-                continue
+            # 使用统一的异常处理包装单个任务
+            try:
+                self._process_single_task(task)
+            except Exception as e:
+                task.mo_info.sync_status = SyncStatus.SYNCFAILED
+                logger.error(f"处理任务 {task.mo_info.name} 时发生错误: {e}")
+                self.error_occurred.emit(f"任务出错 [{task.mo_info.name}]: {str(e)}")
 
-            # ========================================================
-            # 处理 SYNCABLE 和 UPDATEABLE 状态
-            # ========================================================
-
-            if task.source_info is None:
-                self.error_occurred.emit(f"任务信息不完整，跳过 ID: {task.id}")
-                continue
-
-            # 获取源路径和目标路径
-            src = task.source_info.path
-            dst = task.mo_info.path
-            mod_name = task.mo_info.name
-
-            if src is None or dst is None:
-                self.error_occurred.emit("源路径或目标路径为None")
-                continue
-
-            # 1. 检查源路径
-            if not src or not src.exists():
-                self.error_occurred.emit(f"源路径不存在: {src}")
-                continue
-
-            # ========================================================
-            # UPDATEABLE: 更新现有mod，不需要重新创建
-            # ========================================================
-            if source_status == SyncStatus.UPDATEABLE:
-                try:
-                    # 获取现有mod接口
-                    mod_interface = self._organizer.modList().getMod(mod_name)
-                    if not mod_interface:
-                        self.error_occurred.emit(f"无法找到 Mod: {mod_name}")
-                        continue
-
-                    self.status_msg.emit(f"正在更新: {mod_name}")
-
-                    # 更新dst为实际路径
-                    dst = Path(mod_interface.absolutePath())
-                    task.mo_info.path = dst
-
-                    # 删除目标文件夹中除 meta.ini 以外的所有文件和文件夹
-                    self.status_msg.emit(f"正在清理旧文件: {mod_name}")
-                    for item in dst.iterdir():
-                        if item.name.lower() == "meta.ini":
-                            continue
-                        try:
-                            if item.is_file():
-                                item.unlink()
-                            elif item.is_dir():
-                                shutil.rmtree(item)
-                        except OSError as e:
-                            logger.warning(f"无法删除 {item}: {e}")
-
-                    # 更新 timeupdated 为源的时间戳
-                    task.mo_info.timeupdated = task.source_info.timeupdated or 0
-                    self.request_save_settings.emit(mod_interface, task.mo_info)
-
-                    self._current_mod_interface = mod_interface
-                    logger.info(f"更新mod: {mod_name}, 路径: {dst}")
-
-                except Exception as e:
-                    self.error_occurred.emit(f"更新mod出错: {str(e)}")
-                    continue
-
-            # ========================================================
-            # SYNCABLE: 创建新mod
-            # ========================================================
-            else:
-                try:
-                    # 主线程创建新的mod
-                    logger.info(f"正在创建新mod: {mod_name}")
-                    ctx = ModCreationContext(mod_name)
-                    self.request_create_mod.emit(ctx)
-                    if self.isInterruptionRequested() or self._is_cancelled:
-                        break
-                    if ctx.success and ctx.mod_interface:
-                        logger.info(f"Mod 创建成功: {mod_name}")
-                        self._last_created_mod = ctx.mod_interface
-                        self._current_mod_interface = ctx.mod_interface
-                        mod_name = (
-                            ctx.mod_interface.name()
-                        )  # 获取实际创建的mod名称，防止重名时被修改
-                        # 更新dst为目标路径
-                        id = task.mo_info.id
-                        isworkshop = id is not None
-                        timeupdated = task.mo_info.timeupdated or 0
-                        source_path_prefix = "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
-                        source_path = source_path_prefix + task.source_info.path.name
-
-                        # 直接保存到插件设置
-                        mo_mod_info = MoModInfo(
-                            path=dst,
-                            sync_status=SyncStatus.SYNCED,
-                            id=id,
-                            name=mod_name,
-                            source_path=Path(source_path),
-                            timeupdated=timeupdated,
-                            isworkshop=isworkshop,
-                        )
-                        logger.info(
-                            f"保存插件设置: {mod_name}, id: {id}, timeupdated: {timeupdated}"
-                        )
-                        self.request_save_settings.emit(ctx.mod_interface, mo_mod_info)
-                        logger.info(f"插件设置保存完成: {mod_name}")
-
-                        dst = Path(self._last_created_mod.absolutePath())
-                        mod_name = self._last_created_mod.name()
-
-                        # 应用元数据
-                        project_xml = src / "project.xml"
-                        if project_xml.exists():
-                            mod_xml_data = self._manager.parse_project_xml(project_xml)
-
-                            # set version
-                            if not self._last_created_mod.version().isValid():
-                                self._last_created_mod.setVersion(
-                                    mobase.VersionInfo(*mod_xml_data.versions)
-                                )
-
-                            # add categories
-                            if not self._last_created_mod.categories():
-                                for tag in mod_xml_data.tags:
-                                    if tag not in self._last_created_mod.categories():
-                                        self._last_created_mod.addCategory(str(tag))
-
-                            # set url
-                            if not self._last_created_mod.url() and isworkshop:
-                                self._last_created_mod.setUrl(
-                                    f"https://steamcommunity.com/sharedfiles/filedetails/?id={mod_xml_data.published_file_id}"
-                                )
-
-                        # 更新task的path2
-                        task.mo_info.path = dst
-                        task.mo_info.name = mod_name
-                        self._current_mod_interface = self._last_created_mod
-                        logger.info(f"创建新mod: {mod_name}, 路径: {dst}")
-                    else:
-                        logger.info(f"用户取消或无法创建 Mod: {mod_name}，跳过该任务")
-                        task.mo_info.sync_status = source_status  # 恢复原状态
-                        continue
-                except Exception as e:
-                    self.error_occurred.emit(f"创建mod出错: {str(e)}")
-                    continue
-
-            # 执行文件复制
-            if self._perform_file_copy(src, dst):
-                task.mo_info.sync_status = SyncStatus.SYNCED
-            else:
-                # 复制失败或被取消，保持 SYNCFAILED 状态
-                if self.isInterruptionRequested() or self._is_cancelled:
-                    # 只有在非取消情况下才算真正失败，取消时直接退出循环
-                    break
-
-            # 持久化存储同步状态到插件设置
-            if task.mo_info:
-                self.request_save_settings.emit(
-                    self._current_mod_interface, task.mo_info
-                )
-            self._current_mod_interface = None  # 重置当前mod接口
-
-        self.progress_total.emit(total_folders, total_folders)
-        self.status_msg.emit("同步完成")
-        self.finished_all.emit()
+        if not self._is_cancelled:
+            self.progress_total.emit(total_folders, total_folders)
+            self.status_msg.emit("同步完成")
+            self.finished_all.emit()
 
     def cancel(self):
         self._is_cancelled = True
+
+    def _check_cancel(self) -> bool:
+        """检查是否被取消"""
+        return self.isInterruptionRequested() or self._is_cancelled
+
+    def _process_single_task(self, task: ModSyncInfo2):
+        """处理单个同步任务的核心流程"""
+        if not task.mo_info or not task.source_info:
+            raise ValueError(f"任务信息不完整 ID: {task.id}")
+
+        source_status = task.mo_info.sync_status
+
+        # 1. 处理旧版升级 (OUTDATED)
+        if source_status == SyncStatus.OUTDATED:
+            self._process_outdated_task(task)
+            return
+
+        # 2. 验证路径
+        src = task.source_info.path
+        if not src or not src.exists():
+            raise FileNotFoundError(f"源路径不存在: {src}")
+
+        # 3. 准备 Mod 接口 (获取现有 或 创建新)
+        #    这一步会处理 UPDATEABLE 的清理工作或 SYNCABLE 的创建工作
+        mod_interface = self._prepare_mod_interface(task)
+        if not mod_interface:
+            raise RuntimeError(f"无法获取或创建 Mod 接口: {task.mo_info.name}")
+
+        self._current_mod_interface = mod_interface
+
+        # 更新任务的目标路径 (因为创建新Mod或重命名可能改变路径)
+        dst = Path(mod_interface.absolutePath())
+        task.mo_info.path = dst
+        task.mo_info.name = mod_interface.name()
+
+        # 4. 执行文件复制
+        if not self._perform_file_copy(src, dst):
+            # 如果复制失败或取消，抛出异常或直接返回
+            if self._check_cancel():
+                return
+            raise RuntimeError("文件复制失败")
+
+        # 5. 应用元数据 (Project XML)
+        self._apply_xml_metadata(mod_interface, src, task)
+
+        # 6. 更新状态并保存设置
+        task.mo_info.sync_status = SyncStatus.SYNCED
+        task.mo_info.timeupdated = task.source_info.timeupdated or 0
+
+        self.status_msg.emit(f"保存设置: {task.mo_info.name}")
+        self.request_save_settings.emit(mod_interface, task.mo_info)
+
+        logger.info(f"任务完成: {task.mo_info.name}")
+
+    def _process_outdated_task(self, task: ModSyncInfo2):
+        """专门处理 OUTDATED 状态的任务"""
+        result_status = self._handle_outdated_sync(task)
+        if result_status is not None:
+            task.mo_info.sync_status = result_status
+            # 获取接口用于保存
+            mod_interface = self._organizer.modList().getMod(task.mo_info.name)
+            if mod_interface:
+                self.request_save_settings.emit(mod_interface, task.mo_info)
+        else:
+            raise RuntimeError("升级旧版 Mod 结构失败")
+
+    def _prepare_mod_interface(self, task: ModSyncInfo2) -> mobase.IModInterface | None:
+        """根据状态决定是更新现有 Mod 还是创建新 Mod"""
+        status = task.mo_info.sync_status
+        mod_name = task.mo_info.name
+
+        if status == SyncStatus.UPDATEABLE:
+            # === 更新模式 ===
+            mod_interface = self._organizer.modList().getMod(mod_name)
+            if not mod_interface:
+                return None
+
+            self.status_msg.emit(f"正在清理旧文件: {mod_name}")
+            self._clean_destination_folder(Path(mod_interface.absolutePath()))
+            return mod_interface
+
+        else:
+            # === 创建模式 (SYNCABLE) ===
+            self.status_msg.emit(f"请求创建 Mod: {mod_name}")
+            ctx = ModCreationContext(mod_name)
+
+            # 阻塞调用主线程创建 Mod
+            self.request_create_mod.emit(ctx)
+
+            # 检查结果
+            if self._check_cancel():
+                return None
+
+            if ctx.success and ctx.mod_interface:
+                # 预先保存一次设置，防止中间崩溃丢失关联
+                self._initial_save_new_mod(ctx.mod_interface, task)
+                return ctx.mod_interface
+            else:
+                raise RuntimeError(f"Mod 创建失败: {ctx.error_msg}")
+
+    def _initial_save_new_mod(
+        self, mod_interface: mobase.IModInterface, task: ModSyncInfo2
+    ):
+        """新 Mod 创建后的初始保存"""
+        id_val = task.mo_info.id
+        isworkshop = id_val is not None
+        source_path_prefix = "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
+        source_path = source_path_prefix + task.source_info.path.name  # type: ignore
+
+        # 创建临时 info 用于保存
+        temp_info = MoModInfo(
+            path=Path(mod_interface.absolutePath()),
+            sync_status=SyncStatus.SYNCED,
+            id=id_val,
+            name=mod_interface.name(),
+            source_path=Path(source_path),
+            timeupdated=0,  # 尚未完成复制
+            isworkshop=isworkshop,
+        )
+        self.request_save_settings.emit(mod_interface, temp_info)
+
+    def _clean_destination_folder(self, dst: Path):
+        """清理目标文件夹，保留 meta.ini"""
+        if not dst.exists():
+            return
+
+        for item in dst.iterdir():
+            if item.name.lower() == "meta.ini":
+                continue
+            try:
+                if item.is_file():
+                    item.unlink()
+                elif item.is_dir():
+                    shutil.rmtree(item)
+            except OSError as e:
+                logger.warning(f"无法删除 {item}: {e}")
+
+    def _apply_xml_metadata(
+        self, mod_interface: mobase.IModInterface, src_path: Path, task: ModSyncInfo2
+    ):
+        """解析 project.xml 并应用到 Mod 属性（版本、分类、URL）"""
+        project_xml = src_path / "project.xml"
+        if not project_xml.exists():
+            return
+
+        try:
+            mod_xml_data = self._manager.parse_project_xml(project_xml)
+            isworkshop = task.mo_info.isworkshop
+
+            # 1. 设置版本
+            if not mod_interface.version().isValid() and mod_xml_data.versions:
+                # 假设 versions 是一个可以解包为 version 构造函数的列表/元组
+                mod_interface.setVersion(mobase.VersionInfo(*mod_xml_data.versions))
+
+            # 2. 添加分类
+            current_categories = mod_interface.categories()
+            for tag in mod_xml_data.tags:
+                if tag not in current_categories:
+                    mod_interface.addCategory(str(tag))
+
+            # 3. 设置 URL (仅 Workshop)
+            if (
+                not mod_interface.url()
+                and isworkshop
+                and mod_xml_data.published_file_id
+            ):
+                mod_interface.setUrl(
+                    f"https://steamcommunity.com/sharedfiles/filedetails/?id={mod_xml_data.published_file_id}"
+                )
+        except Exception as e:
+            logger.warning(f"应用元数据失败，但不影响文件同步: {e}")
 
 
 class DataLoader(QThread):
