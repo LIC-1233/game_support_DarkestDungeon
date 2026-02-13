@@ -150,7 +150,11 @@ class SyncManager:
                 mod_name, describe = self._get_xml_data(xml_path)
                 icon_path = mod_path / "preview_icon.png"
                 icon_path = icon_path if icon_path.exists() else None
+
+                start_time = time.perf_counter()
                 timeupdated = self.get_last_mtime(mod_path)
+                elapsed = time.perf_counter() - start_time
+                logger.debug(f"扫描路径 {mod_path} 耗时: {elapsed:.4f}s")
                 legacy_id = None
 
                 legacy_manifest_files = list(mod_path.glob("*.manifest"))
@@ -183,35 +187,30 @@ class SyncManager:
         workshop_data: dict[str, dict[str, str]] = workshop_rawdata["AppWorkshop"][
             "WorkshopItemsInstalled"
         ]
-        with os.scandir(self.local_mods_path) as it:
-            for entry in it:
-                if not entry.is_dir():
-                    continue
+        for workshop_id, workshop_item in workshop_data.items():
+            mod_path = self.workshop_path / workshop_id
+            mod_id = workshop_id
+            xml_path = mod_path / "project.xml"
+            if not xml_path.exists():
+                continue
+            mod_name, describe = self._get_xml_data(xml_path)
+            icon_path = mod_path / "preview_icon.png"
+            mod_icon = icon_path if icon_path.exists() else None
+            timeupdated = workshop_item["timeupdated"]
+            timeupdated = int(timeupdated)
+            manifest = workshop_item["manifest"]
 
-                mod_path = Path(entry.path).resolve()
-                mod_id = mod_path.name
-                xml_path = mod_path / "project.xml"
-                if not xml_path.exists():
-                    continue
-
-                mod_name, describe = self._get_xml_data(xml_path)
-                icon_path = mod_path / "preview_icon.png"
-                mod_icon = icon_path if icon_path.exists() else None
-                timeupdated = workshop_data[mod_id]["timeupdated"]
-                timeupdated = int(timeupdated)
-                manifest = workshop_data[mod_id]["manifest"]
-
-                workshop_mods.append(
-                    SourceModInfo(
-                        id=mod_id,
-                        name=mod_name,
-                        icon=mod_icon,
-                        path=mod_path,
-                        description=describe,
-                        timeupdated=timeupdated,
-                        manifest=manifest,
-                    )
+            workshop_mods.append(
+                SourceModInfo(
+                    id=mod_id,
+                    name=mod_name,
+                    icon=mod_icon,
+                    path=mod_path,
+                    description=describe,
+                    timeupdated=timeupdated,
+                    manifest=manifest,
                 )
+            )
         return workshop_mods
 
     def _finalize_sync_status(
@@ -395,7 +394,6 @@ class SyncManager:
 
     def get_last_mtime(self, path: Path) -> int:
         """高效获取文件夹内最后修改时间 (Unix时间戳)"""
-        start_time = time.perf_counter()
         max_mtime = 0
         try:
             for entry in os.scandir(path):
@@ -406,8 +404,6 @@ class SyncManager:
                     max_mtime = max(max_mtime, self.get_last_mtime(Path(entry.path)))
         except PermissionError:
             logger.warning(f"无权访问路径: {path}")
-        elapsed = time.perf_counter() - start_time
-        logger.debug(f"扫描路径 {path} 耗时: {elapsed:.4f}s")
         return max_mtime
 
     def parse_project_xml(self, xml_path: Path) -> ModXmlData:
