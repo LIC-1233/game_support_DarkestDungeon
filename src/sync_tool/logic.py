@@ -24,6 +24,20 @@ from .data_types import (
 )
 
 
+class IdGenerator:
+    """辅助类：用于管理并生成唯一的数字 ID"""
+
+    def __init__(self, existing_ids: set[int]):
+        self.existing_ids = existing_ids
+        self.current = 0
+
+    def next(self) -> str:
+        while self.current in self.existing_ids:
+            self.current += 1
+        self.existing_ids.add(self.current)
+        return str(self.current)
+
+
 class SyncManager:
     def __init__(self, organizer: mobase.IOrganizer, plugin_name: str, game_path: Path):
         self._organizer = organizer
@@ -210,154 +224,174 @@ class SyncManager:
 
         mod_sync_info_map: list[ModSyncInfo2] = []
 
-        local_path_map = {mod.path: mod for mod in local_data if mod.path}
-        local_legacy_id_map = {
-            mod.legacy_id: mod for mod in local_data if mod.legacy_id
-        }
-        workshop_id_map = {mod.id: mod for mod in workshop_data if mod.id}
-        used_local_mod_paths: set[Path] = set()
-        used_workshop_mod_ids: set[str] = set()
+        # 建立快速查找索引
+        local_path_map = {m.path: m for m in local_data if m.path}
+        local_legacy_id_map = {m.legacy_id: m for m in local_data if m.legacy_id}
+        workshop_id_map = {m.id: m for m in workshop_data if m.id}
+        # 追踪已使用的资源，用于后续找出“新增/未管理”的 Mod
+        used_local_paths: set[Path] = set()
+        used_workshop_ids: set[str] = set()
 
         # 预先计算已占用的 ID 集合 ---
         existing_ids = set()
         for m in mo2_data + workshop_data:
             if m.id and m.id.isdigit():
                 existing_ids.add(int(m.id))
+        id_gen = IdGenerator(existing_ids)
 
-        next_id = 0  # 游标
-
-        # 处理 MO2 Mod 列表
+        # 1. 处理已存在的 MO2 Mods
         for mo_info in mo2_data:
-            if not mo_info.id and not mo_info.legacy_id and not mo_info.source_path:
+            # 尝试找到对应的源 Mod (Local 或 Workshop)
+            source_info = self._find_source_for_mo_mod(
+                mo_info, local_path_map, local_legacy_id_map, workshop_id_map
+            )
+            # 如果完全没有源信息且找不到源，跳过
+            if not source_info and not self._has_basic_info(mo_info):
                 logger.info(f"跳过无任何源信息的 Mod: {mo_info.name}")
                 continue
 
-            while next_id in existing_ids:
-                next_id += 1
+            # 标记资源为已使用
+            if source_info:
+                if source_info.id in workshop_id_map:
+                    used_workshop_ids.add(source_info.id)
+                elif source_info.path in local_path_map:
+                    used_local_paths.add(source_info.path)
 
-            mod_id = None
-            source_info = None
-            if not mo_info.sync_status == SyncStatus.SYNCFAILED:
-                mo_info.sync_status = SyncStatus.SYNCED
-
-            if mo_info.legacy_id:  # 旧版信息优先级更高
-                if not mo_info.sync_status == SyncStatus.SYNCFAILED:
-                    mo_info.sync_status = SyncStatus.OUTDATED
-
-                if mo_info.legacy_isworkshop:  # 来自工坊
-                    mod_id = mo_info.legacy_id
-
-                    if mo_info.legacy_id in workshop_id_map:
-                        source_info = workshop_id_map[mo_info.legacy_id]
-                        if mo_info.legacy_manifest == source_info.manifest:
-                            mo_info.timeupdated = source_info.timeupdated
-                        used_workshop_mod_ids.add(mo_info.legacy_id)
-                else:  # 来自本地
-                    mod_id = str(next_id)
-                    existing_ids.add(next_id)  # 标记为已用
-
-                    if mo_info.legacy_id in local_legacy_id_map:
-                        source_info = local_legacy_id_map[mo_info.legacy_id]
-                        used_local_mod_paths.add(source_info.path)
-
-            elif mo_info.id:  # 新版有 ID，来自工坊
-                mod_id = mo_info.id
-
-                if mo_info.id in workshop_id_map:  # 找到对应工坊源
-                    source_info = workshop_id_map[mo_info.id]
-                    if (
-                        source_info.timeupdated
-                        and mo_info.timeupdated
-                        and source_info.timeupdated > mo_info.timeupdated
-                    ):
-                        if not mo_info.sync_status == SyncStatus.SYNCFAILED:
-                            mo_info.sync_status = SyncStatus.UPDATEABLE
-                    used_workshop_mod_ids.add(mo_info.id)
-
-            elif mo_info.source_path:  # 新版无 ID，来自本地
-                mod_id = str(next_id)
-                existing_ids.add(next_id)  # 标记为已用
-
-                if mo_info.source_path in local_path_map:  # 找到对应本地源
-                    source_info = local_path_map[mo_info.source_path]
-                    used_local_mod_paths.add(source_info.path)
-
-            else:
-                logger.warning(f"跳过无任何源信息的 MoMod: {mo_info.name}")
-                continue
-
+            # 计算最终 ID 和 状态
+            final_id = self._determine_mod_id(mo_info, source_info, id_gen)
+            self._update_mo_status(mo_info, source_info)
             mod_sync_info_map.append(
-                ModSyncInfo2(id=mod_id, mo_info=mo_info, source_info=source_info)
+                ModSyncInfo2(id=final_id, mo_info=mo_info, source_info=source_info)
             )
 
-        # 处理剩余的本地 Mod (新增同步)
-        unused_local_mod = [
-            mod for mod in local_data if mod.path not in used_local_mod_paths
+        # 2. 处理新增/未管理的本地 Mods
+        unused_local_mods = [m for m in local_data if m.path not in used_local_paths]
+        for source in unused_local_mods:
+            new_id = id_gen.next()
+            mod_sync_info_map.append(
+                self._create_new_sync_info(new_id, source, is_workshop=False)
+            )
+
+        # 3. 处理新增/未管理的工坊 Mods
+        unused_workshop_mods = [
+            m for m in workshop_data if m.id not in used_workshop_ids
         ]
-        for source_info in unused_local_mod:
-            while next_id in existing_ids:
-                next_id += 1
-
-            mod_id = str(next_id)
-            existing_ids.add(next_id)  # 标记为已用
-
-            safe_name = re.sub(
-                r'[\\\/:*?"<>|]', "_", source_info.name or DEFAULT_MOD_NAME
-            ).strip()
-            mo_path = self.mods_root / safe_name
-            mo_info = MoModInfo(
-                id=None,
-                name=safe_name,
-                icon=source_info.icon,
-                path=mo_path,
-                description=source_info.description,
-                source_path=source_info.path,
-                timeupdated=source_info.timeupdated,
-                isworkshop=False,
-                sync_status=SyncStatus.SYNCABLE,
-                legacy_id=None,
-                legacy_icon=None,
-                legacy_manifest=None,
-                legacy_isworkshop=None,
-            )
-
-            mod_sync_info_map.append(
-                ModSyncInfo2(id=mod_id, mo_info=mo_info, source_info=source_info)
-            )
-
-        # 处理剩余的工坊 Mod (新增同步)
-        unused_workshop_mod = [
-            mod for mod in workshop_data if mod.id not in used_workshop_mod_ids
-        ]
-        for source_info in unused_workshop_mod:
-            mod_id = source_info.id
-            if not mod_id:
+        for source in unused_workshop_mods:
+            if not source.id:
                 continue
-
-            safe_name = re.sub(
-                r'[\\\/:*?"<>|]', "_", source_info.name or DEFAULT_MOD_NAME
-            ).strip()
-            mo_path = self.mods_root / safe_name
-            mo_info = MoModInfo(
-                id=mod_id,
-                name=safe_name,
-                icon=source_info.icon,
-                path=mo_path,
-                description=source_info.description,
-                source_path=source_info.path,
-                timeupdated=source_info.timeupdated,
-                sync_status=SyncStatus.SYNCABLE,
-                isworkshop=True,
-                legacy_id=None,
-                legacy_icon=None,
-                legacy_manifest=None,
-                legacy_isworkshop=None,
-            )
-
             mod_sync_info_map.append(
-                ModSyncInfo2(id=mod_id, mo_info=mo_info, source_info=source_info)
+                self._create_new_sync_info(source.id, source, is_workshop=True)
             )
+
         return mod_sync_info_map
+
+    def _has_basic_info(self, mo_info: MoModInfo) -> bool:
+        return bool(mo_info.id or mo_info.legacy_id or mo_info.source_path)
+
+    def _find_source_for_mo_mod(
+        self,
+        mo_info: MoModInfo,
+        local_path_map: dict[Path, SourceModInfo],
+        local_legacy_id_map: dict[str, SourceModInfo],
+        workshop_id_map: dict[str, SourceModInfo],
+    ) -> SourceModInfo | None:
+        """根据 MO Mod 的元数据查找对应的源 Mod"""
+
+        # 优先级 1: Legacy ID (旧版逻辑)
+        if mo_info.legacy_id:
+            if mo_info.legacy_isworkshop:
+                return workshop_id_map.get(mo_info.legacy_id)
+            else:
+                return local_legacy_id_map.get(mo_info.legacy_id)
+
+        # 优先级 2: Workshop ID (新版工坊)
+        if mo_info.id and mo_info.id in workshop_id_map:
+            return workshop_id_map[mo_info.id]
+
+        # 优先级 3: Local Path (新版本地)
+        if mo_info.source_path and mo_info.source_path in local_path_map:
+            return local_path_map[mo_info.source_path]
+
+        return None
+
+    def _determine_mod_id(
+        self, mo_info: MoModInfo, source_info: SourceModInfo | None, id_gen: IdGenerator
+    ) -> str:
+        """确定 Mod 的最终 ID。如果是旧版或本地 Mod，可能需要生成新 ID"""
+
+        # 情况 A: Legacy Mod
+        if mo_info.legacy_id:
+            if mo_info.legacy_isworkshop:
+                return mo_info.legacy_id  # 工坊 Legacy 使用原 ID
+            else:
+                return id_gen.next()  # 本地 Legacy 分配新数字 ID
+
+        # 情况 B: 现有 ID (工坊 ID)
+        if mo_info.id:
+            return mo_info.id
+
+        # 情况 C: 无 ID (本地 Mod)
+        return id_gen.next()
+
+    def _update_mo_status(self, mo_info: MoModInfo, source_info: SourceModInfo | None):
+        """原地更新 mo_info 的状态和时间戳"""
+        if mo_info.sync_status == SyncStatus.SYNCFAILED:
+            return
+
+        # 默认设为 SYNCED，后续根据条件降级
+        mo_info.sync_status = SyncStatus.SYNCED
+
+        if not source_info:
+            # 如果找不到源，可能需要设为 SYNCED
+            return
+
+        # 逻辑 1: Legacy Mod 总是 OUTDATED
+        if mo_info.legacy_id:
+            mo_info.sync_status = SyncStatus.OUTDATED
+            # 特殊处理：如果是工坊 Legacy，且 manifest 匹配，更新时间戳
+            if (
+                mo_info.legacy_isworkshop
+                and mo_info.legacy_manifest == source_info.manifest
+            ):
+                mo_info.timeupdated = source_info.timeupdated
+            return
+
+        # 逻辑 2: 检查更新 (时间戳比较)
+        if (
+            source_info.timeupdated
+            and mo_info.timeupdated
+            and source_info.timeupdated > mo_info.timeupdated
+        ):
+            mo_info.sync_status = SyncStatus.UPDATEABLE
+
+    def _create_new_sync_info(
+        self, mod_id: str, source_info: SourceModInfo, is_workshop: bool
+    ) -> ModSyncInfo2:
+        """为未管理的源 Mod 创建新的 SyncInfo"""
+        safe_name = re.sub(
+            r'[\\\/:*?"<>|]', "_", source_info.name or DEFAULT_MOD_NAME
+        ).strip()
+
+        mo_path = self.mods_root / safe_name
+
+        mo_info = MoModInfo(
+            id=mod_id if is_workshop else None,  # 本地mod在mo_info里不存id，存None
+            name=safe_name,
+            icon=source_info.icon,
+            path=mo_path,
+            description=source_info.description,
+            source_path=source_info.path,
+            timeupdated=source_info.timeupdated,
+            sync_status=SyncStatus.SYNCABLE,
+            isworkshop=is_workshop,
+            # Legacy 字段置空
+            legacy_id=None,
+            legacy_icon=None,
+            legacy_manifest=None,
+            legacy_isworkshop=None,
+        )
+
+        return ModSyncInfo2(id=mod_id, mo_info=mo_info, source_info=source_info)
 
     def get_last_mtime(self, path: Path) -> int:
         """高效获取文件夹内最后修改时间 (Unix时间戳)"""
