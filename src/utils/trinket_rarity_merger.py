@@ -35,7 +35,7 @@ def trinket_rarity_merge(files: list[Path], trinkets_path: Path):
     file_ref_rarity: dict[Path, set[str]] = defaultdict(set)
     file_rarity: dict[Path, set[str]] = defaultdict(set)
     for file in files:
-        results = from_path("example.txt").best()
+        results = from_path(file).best()
         if not results:
             raise ValueError(f"cant get encoding of {file}")
         for rarity in json.loads(file.read_text(results.encoding, errors="ignore"))[

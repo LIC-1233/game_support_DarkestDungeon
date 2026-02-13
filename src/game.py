@@ -67,9 +67,9 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
             raise OSError(
                 "Steam 没有运行！ 先运行Steam！\nSteam is not running! RUN STEAM FIRST!"
             )
-        if "skipvalidation" not in arguments.split(" "):
+        if "-skipvalidation" not in arguments.split(" "):
             raise OSError(
-                "启动参数缺少 skipvalidation 参数！\nMissing skipvalidation parameter in launch parameters!"
+                "启动参数缺少 -skipvalidation 参数！\nMissing -skipvalidation parameter in launch parameters!"
             )
         return True
 
