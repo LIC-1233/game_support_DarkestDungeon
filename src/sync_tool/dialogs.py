@@ -108,14 +108,14 @@ class SyncProgressDialog(QDialog):
                 mo_info.save_to_plugin_settings(
                     mod_interface, self._manager.plugin_name
                 )
-                logger.info(f"设置已保存到 Mod: {mod_interface}")
+                logger.info(f"设置已保存到 Mod: {mod_interface.name()}")
             else:
                 # 这种情况可能发生，如果 mod 刚刚被删除了
-                logger.warning(f"无法找到 Mod 来保存设置: {mod_interface}")
+                logger.warning(f"无法找到 Mod 来保存设置: {mod_interface.name()}")
                 pass
         except Exception as e:
             # 记录日志，不要弹窗打断流程
-            logger.error(f"Error saving settings for {mod_interface}: {e}")
+            logger.error(f"Error saving settings for {mod_interface.name()}: {e}")
 
     def update_total(self, current, total):
         self.bar_total.setMaximum(total)
