@@ -284,9 +284,8 @@ class SyncWorker(QThread):
                 continue
 
             # ========================================================
-            # 使用organizer创建mod (针对 SYNCABLE 情况或需要新建的情况)
+            # 处理 SYNCABLE 和 UPDATEABLE 状态
             # ========================================================
-            # TODO: 更新不需要重新创建mod
 
             if task.source_info is None or task.mo_info is None:
                 self.error_occurred.emit(f"任务信息不完整，跳过 ID: {task.id}")
@@ -306,7 +305,55 @@ class SyncWorker(QThread):
                 self.error_occurred.emit(f"源路径不存在: {src}")
                 continue
 
-            if mod_name:
+            # ========================================================
+            # UPDATEABLE: 更新现有mod，不需要重新创建
+            # ========================================================
+            if source_status == SyncStatus.UPDATEABLE:
+                if not mod_name:
+                    self.error_occurred.emit(f"更新任务缺少mod名称，跳过 ID: {task.id}")
+                    continue
+
+                try:
+                    # 获取现有mod接口
+                    mod_interface = self._organizer.modList().getMod(mod_name)
+                    if not mod_interface:
+                        self.error_occurred.emit(f"无法找到 Mod: {mod_name}")
+                        continue
+
+                    self.status_msg.emit(f"正在更新: {mod_name}")
+
+                    # 更新dst为实际路径
+                    dst = Path(mod_interface.absolutePath())
+                    task.mo_info.path = dst
+
+                    # 删除目标文件夹中除 meta.ini 以外的所有文件和文件夹
+                    self.status_msg.emit(f"正在清理旧文件: {mod_name}")
+                    for item in dst.iterdir():
+                        if item.name.lower() == "meta.ini":
+                            continue
+                        try:
+                            if item.is_file():
+                                item.unlink()
+                            elif item.is_dir():
+                                shutil.rmtree(item)
+                        except OSError as e:
+                            logger.warning(f"无法删除 {item}: {e}")
+
+                    # 更新 timeupdated 为源的时间戳
+                    new_timeupdated = task.source_info.timeupdated or 0
+                    task.mo_info.timeupdated = new_timeupdated
+                    task.mo_info.save_to_plugin_settings(mod_interface, self._plugin_name)
+
+                    logger.info(f"更新mod: {mod_name}, 路径: {dst}")
+
+                except Exception as e:
+                    self.error_occurred.emit(f"更新mod出错: {str(e)}")
+                    continue
+
+            # ========================================================
+            # SYNCABLE: 创建新mod
+            # ========================================================
+            elif mod_name:
                 try:
                     # 主线程创建新的mod
                     ctx = ModCreationContext(mod_name)
