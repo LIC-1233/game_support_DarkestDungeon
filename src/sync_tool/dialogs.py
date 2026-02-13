@@ -1,0 +1,128 @@
+"""同步工具对话框组件"""
+
+import mobase
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QDialog,
+    QLabel,
+    QMessageBox,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from .data_types import ModSyncInfo2
+from .workers import ModCreationContext, SyncManager, SyncWorker
+
+
+class SyncProgressDialog(QDialog):
+    def __init__(
+        self,
+        manager: SyncManager,
+        organizer: mobase.IOrganizer,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self._manager = manager
+        self._organizer: mobase.IOrganizer = organizer
+        self.setWindowTitle("同步进度")
+        self.resize(500, 200)
+        self.setModal(True)  # 模态窗口，阻塞父窗口交互
+
+        layout = QVBoxLayout()
+
+        # 总进度（队列进度）
+        self.lbl_total = QLabel("总进度 (文件夹队列):")
+        self.bar_total = QProgressBar()
+        layout.addWidget(self.lbl_total)
+        layout.addWidget(self.bar_total)
+
+        # 当前进度（文件进度）
+        self.lbl_current = QLabel("当前任务:")
+        self.bar_current = QProgressBar()
+        layout.addWidget(self.lbl_current)
+        layout.addWidget(self.bar_current)
+
+        # 状态信息
+        self.lbl_status = QLabel("准备就绪...")
+        self.lbl_status.setStyleSheet("color: #666;")
+        layout.addWidget(self.lbl_status)
+
+        # 取消按钮
+        self.btn_cancel = QPushButton("取消")
+        layout.addWidget(self.btn_cancel)
+
+        self.setLayout(layout)
+
+        # 连接取消信号
+        self.worker: SyncWorker | None = None
+        self.btn_cancel.clicked.connect(self.on_cancel)
+
+    def start_sync(
+        self, tasks: list[ModSyncInfo2], organizer: mobase.IOrganizer, plugin_name: str
+    ):
+        self.worker = SyncWorker(tasks, organizer, plugin_name, self._manager)
+        self.worker.request_create_mod.connect(
+            self.on_request_create_mod,
+            type=Qt.ConnectionType.BlockingQueuedConnection,  # type: ignore
+        )
+        self._organizer = organizer  # 保存引用
+        # 连接信号
+        self.worker.progress_total.connect(self.update_total)
+        self.worker.progress_current.connect(self.update_current)
+        self.worker.status_msg.connect(self.lbl_status.setText)
+        self.worker.finished_all.connect(self.accept)  # 完成后关闭窗口
+        self.worker.error_occurred.connect(self.on_error)
+
+        self.worker.start()
+
+    def on_request_create_mod(self, ctx: ModCreationContext):
+        """在主线程中安全执行"""
+        try:
+            self.lbl_status.setText(f"正在创建 Mod: {ctx.name}...")
+            mod_interface: mobase.IModInterface = self._organizer.createMod(
+                mobase.GuessedString(ctx.name)
+            )
+            if mod_interface:
+                ctx.mod_interface = mod_interface
+                ctx.success = True
+            else:
+                ctx.success = False
+                ctx.error_msg = "Organizer 返回了空的 Mod 接口"
+        except Exception as e:
+            self.on_error(str(e))
+
+    def update_total(self, current, total):
+        self.bar_total.setMaximum(total)
+        self.bar_total.setValue(current)
+        self.lbl_total.setText(f"总进度 ({current}/{total}):")
+
+    def update_current(self, current, total):
+        self.bar_current.setMaximum(total)
+        self.bar_current.setValue(current)
+
+    def on_cancel(self):
+        """
+        [安全取消]
+        注意：当使用 BlockingQueuedConnection 时，千万不要在这里调用 self.worker.wait()！
+        """
+        if self.worker and self.worker.isRunning():
+            self.lbl_status.setText("正在停止任务...")
+            self.btn_cancel.setEnabled(False)  # 禁用按钮防止重复点击
+
+            # 1. 发送中断请求
+            self.worker.cancel()
+
+            # 2. 我们不在这里 wait()，而是让 worker 在下一次循环检查时自行退出
+            # 退出后会触发 finished_all -> self.accept() 关闭窗口
+            # 或者是 finished 信号（QThread 自带）
+
+            # 如果想更稳妥，可以手动连接 worker 的 finished 信号来关闭
+            # (但在 start_sync 中我们已经连接了 finished_all -> accept)
+        else:
+            self.reject()
+
+    def on_error(self, msg):
+        QMessageBox.critical(self, "错误", msg)
+        self.reject()
