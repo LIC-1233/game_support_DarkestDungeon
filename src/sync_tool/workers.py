@@ -16,6 +16,33 @@ from .data_types import ModSyncInfo2, MoModInfo, SyncStatus
 from .logic import SyncManager
 
 
+class MoModInfoAutoSave:
+    """MoModInfo 自动保存上下文管理器，退出时自动保存到插件设置"""
+
+    def __init__(
+        self,
+        mo_info: MoModInfo,
+        mod_interface: mobase.IModInterface,
+        plugin_name: str,
+    ):
+        self.mo_info = mo_info
+        self._mod_interface = mod_interface
+        self._plugin_name = plugin_name
+
+    def __enter__(self) -> MoModInfo:
+        return self.mo_info
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: object,
+    ) -> bool:
+        # 无论是否发生异常都保存
+        self.mo_info.save_to_plugin_settings(self._mod_interface, self._plugin_name)
+        return False
+
+
 class ModCreationContext:
     """
     用于在 Worker 和 Main 线程之间传递数据的简单容器。
@@ -56,6 +83,9 @@ class SyncWorker(QThread):
         self._plugin_name = plugin_name
         self._manager = manager
         self._is_cancelled = False
+        self._current_mod_interface: mobase.IModInterface | None = (
+            None  # 当前处理的mod接口
+        )
 
     def _handle_outdated_sync(self, task: ModSyncInfo2) -> SyncStatus | None:
         """
@@ -75,7 +105,6 @@ class SyncWorker(QThread):
         # 获取源路径和目标路径
         dst = task.mo_info.path
         mod_name = task.mo_info.name
-        assert mod_name is not None
 
         if dst is None:
             self.error_occurred.emit("源路径或目标路径为None")
@@ -163,23 +192,18 @@ class SyncWorker(QThread):
             source_path_prefix = "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
             if task.source_info:
                 source_path_str = source_path_prefix + task.source_info.path.name
-                task.mo_info.source_path = task.source_info.path
             else:
                 source_path_str = None
 
-            task.mo_info.id = id_val
-            task.mo_info.isworkshop = isworkshop
-            task.mo_info.timeupdated = timeupdated
-            task.mo_info.source_path = (
-                Path(source_path_str) if source_path_str else None
-            )
-            # 直接保存到插件设置
-            task.mo_info.save_to_plugin_settings(mod_interface, self._plugin_name)
-
-            # 5. 更新 task 的 mo_info 信息
-            task.mo_info.icon = dst / "preview_icon.png.mohidden"
-            task.mo_info.timeupdated = timeupdated
-            task.mo_info.isworkshop = isworkshop
+            # 5. 更新 task 的 mo_info 信息并自动保存
+            with MoModInfoAutoSave(
+                task.mo_info, mod_interface, self._plugin_name
+            ) as mo:
+                mo.id = id_val
+                mo.isworkshop = isworkshop
+                mo.timeupdated = timeupdated
+                mo.source_path = Path(source_path_str) if source_path_str else None
+                mo.icon = dst / "preview_icon.png.mohidden"
 
             # 6. 确定最终状态
             if (
@@ -266,9 +290,32 @@ class SyncWorker(QThread):
         for i, task in enumerate(self.tasks):
             if self.isInterruptionRequested() or self._is_cancelled:
                 break
-            source_status = task.status
-            # TODO: 没法持久化存储，想办法存在plugin_setting
-            task.status = SyncStatus.SYNCFAILED  # 默认失败，成功后改为SUCCESS
+            source_status = task.mo_info.sync_status
+
+            # ========================================================
+            # 升级失败占位
+            # ========================================================
+            task.mo_info.sync_status = (
+                SyncStatus.SYNCFAILED
+            )  # 默认失败，成功后改为SUCCESS
+
+            if source_status in [
+                SyncStatus.OUTDATED,
+                SyncStatus.UPDATEABLE,
+                SyncStatus.SYNCED,
+            ]:
+                try:
+                    mod_interface = self._organizer.modList().getMod(task.mo_info.name)
+                    if mod_interface:
+                        with MoModInfoAutoSave(
+                            task.mo_info, mod_interface, self._plugin_name
+                        ) as mo:
+                            mo.sync_status = (
+                                SyncStatus.SYNCFAILED
+                            )  # 默认失败，成功后改为SUCCESS
+                except Exception as e:
+                    logger.warning(f"保存同步状态失败: {task.mo_info.name}: {e}")
+
             if self._is_cancelled:
                 break
 
@@ -280,14 +327,26 @@ class SyncWorker(QThread):
             if source_status == SyncStatus.OUTDATED:
                 result_status = self._handle_outdated_sync(task)
                 if result_status is not None:
-                    task.status = result_status
+                    task.mo_info.sync_status = result_status
+                    # 持久化存储同步状态
+                    try:
+                        mod_interface = self._organizer.modList().getMod(
+                            task.mo_info.name
+                        )
+                        if mod_interface:
+                            with MoModInfoAutoSave(
+                                task.mo_info, mod_interface, self._plugin_name
+                            ) as mo:
+                                mo.sync_status = task.mo_info.sync_status
+                    except Exception as e:
+                        logger.warning(f"保存同步状态失败: {task.mo_info.name}: {e}")
                 continue
 
             # ========================================================
             # 处理 SYNCABLE 和 UPDATEABLE 状态
             # ========================================================
 
-            if task.source_info is None or task.mo_info is None:
+            if task.source_info is None:
                 self.error_occurred.emit(f"任务信息不完整，跳过 ID: {task.id}")
                 continue
 
@@ -309,10 +368,6 @@ class SyncWorker(QThread):
             # UPDATEABLE: 更新现有mod，不需要重新创建
             # ========================================================
             if source_status == SyncStatus.UPDATEABLE:
-                if not mod_name:
-                    self.error_occurred.emit(f"更新任务缺少mod名称，跳过 ID: {task.id}")
-                    continue
-
                 try:
                     # 获取现有mod接口
                     mod_interface = self._organizer.modList().getMod(mod_name)
@@ -340,9 +395,13 @@ class SyncWorker(QThread):
                             logger.warning(f"无法删除 {item}: {e}")
 
                     # 更新 timeupdated 为源的时间戳
-                    new_timeupdated = task.source_info.timeupdated or 0
-                    task.mo_info.timeupdated = new_timeupdated
-                    task.mo_info.save_to_plugin_settings(mod_interface, self._plugin_name)
+                    with MoModInfoAutoSave(
+                        task.mo_info, mod_interface, self._plugin_name
+                    ) as mo:
+                        mo.timeupdated = task.source_info.timeupdated or 0
+                    self._current_mod_interface = (
+                        mod_interface  # 保存mod接口用于后续状态保存
+                    )
 
                     logger.info(f"更新mod: {mod_name}, 路径: {dst}")
 
@@ -353,7 +412,7 @@ class SyncWorker(QThread):
             # ========================================================
             # SYNCABLE: 创建新mod
             # ========================================================
-            elif mod_name:
+            else:
                 try:
                     # 主线程创建新的mod
                     ctx = ModCreationContext(mod_name)
@@ -372,6 +431,7 @@ class SyncWorker(QThread):
                         # 直接保存到插件设置
                         mo_mod_info = MoModInfo(
                             path=dst,
+                            sync_status=SyncStatus.SYNCED,
                             id=id,
                             name=mod_name,
                             source_path=Path(source_path),
@@ -411,10 +471,13 @@ class SyncWorker(QThread):
                         # 更新task的path2
                         task.mo_info.path = dst
                         task.mo_info.name = mod_name
+                        self._current_mod_interface = (
+                            self._last_created_mod
+                        )  # 保存mod接口用于后续状态保存
                         logger.info(f"创建新mod: {mod_name}, 路径: {dst}")
                     else:
                         logger.info(f"用户取消或无法创建 Mod: {mod_name}，跳过该任务")
-                        task.status = source_status  # 恢复原状态
+                        task.mo_info.sync_status = source_status  # 恢复原状态
                         continue
                 except Exception as e:
                     self.error_occurred.emit(f"创建mod出错: {str(e)}")
@@ -422,7 +485,7 @@ class SyncWorker(QThread):
 
             # 执行文件复制
             if self._perform_file_copy(src, dst):
-                task.status = SyncStatus.SYNCED
+                task.mo_info.sync_status = SyncStatus.SYNCED
             else:
                 # 复制失败或被取消，保持 SYNCFAILED 状态
                 if not (self.isInterruptionRequested() or self._is_cancelled):
@@ -430,6 +493,20 @@ class SyncWorker(QThread):
                     pass
                 else:
                     break
+
+            # 持久化存储同步状态到插件设置
+            mod_interface_to_save = (
+                self._current_mod_interface or self._last_created_mod
+            )
+            if task.mo_info and mod_interface_to_save:
+                try:
+                    with MoModInfoAutoSave(
+                        task.mo_info, mod_interface_to_save, self._plugin_name
+                    ) as mo:
+                        mo.sync_status = task.mo_info.sync_status
+                except Exception as e:
+                    logger.warning(f"保存同步状态失败: {e}")
+            self._current_mod_interface = None  # 重置当前mod接口
 
         self.progress_total.emit(total_folders, total_folders)
         self.status_msg.emit("同步完成")
@@ -461,27 +538,28 @@ class DataLoader(QThread):
 
 class IconLoaderSignals(QObject):
     """图标加载完成信号
-    
+
     由于 QRunnable 不继承 QObject，无法直接发送信号，
     因此使用此辅助类来发送信号。
     """
+
     # (row, is_target_side, QImage)
     finished = pyqtSignal(int, bool, QImage)
 
 
 class IconLoaderRunnable(QRunnable):
     """异步图标加载任务
-    
+
     在线程池中执行图标加载，加载完成后通过信号通知UI线程。
     """
-    
+
     def __init__(
-        self, 
-        row: int, 
-        icon_path: Path | str | None, 
+        self,
+        row: int,
+        icon_path: Path | str | None,
         is_target_side: bool,
         signals: IconLoaderSignals,
-        size: tuple[int, int] = (128, 128)
+        size: tuple[int, int] = (128, 128),
     ):
         super().__init__()
         self.row = row
@@ -489,23 +567,24 @@ class IconLoaderRunnable(QRunnable):
         self.is_target_side = is_target_side
         self.signals = signals
         self.size = size
-    
+
     def run(self):
         """在后台线程中加载图标"""
         image = QImage()
-        
+
         if self.icon_path:
             path_obj = Path(self.icon_path)
             if path_obj.exists():
                 image = QImage(str(path_obj))
                 if not image.isNull():
                     from PyQt6.QtCore import Qt
+
                     image = image.scaled(
                         self.size[0],
                         self.size[1],
                         Qt.AspectRatioMode.KeepAspectRatio,
                         Qt.TransformationMode.SmoothTransformation,
                     )
-        
+
         # 发送完成信号
         self.signals.finished.emit(self.row, self.is_target_side, image)

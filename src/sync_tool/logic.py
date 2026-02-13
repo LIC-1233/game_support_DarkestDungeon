@@ -237,10 +237,12 @@ class SyncManager:
 
             mod_id = None
             source_info = None
-            mod_status = SyncStatus.SYNCED
+            if not mo_info.sync_status == SyncStatus.SYNCFAILED:
+                mo_info.sync_status = SyncStatus.SYNCED
 
             if mo_info.legacy_id:  # 旧版信息优先级更高
-                mod_status = SyncStatus.OUTDATED
+                if not mo_info.sync_status == SyncStatus.SYNCFAILED:
+                    mo_info.sync_status = SyncStatus.OUTDATED
 
                 if mo_info.legacy_isworkshop:  # 来自工坊
                     mod_id = mo_info.legacy_id
@@ -268,7 +270,8 @@ class SyncManager:
                         and mo_info.timeupdated
                         and source_info.timeupdated > mo_info.timeupdated
                     ):
-                        mod_status = SyncStatus.UPDATEABLE
+                        if not mo_info.sync_status == SyncStatus.SYNCFAILED:
+                            mo_info.sync_status = SyncStatus.UPDATEABLE
                     used_workshop_mod_ids.add(mo_info.id)
 
             elif mo_info.source_path:  # 新版无 ID，来自本地
@@ -284,12 +287,7 @@ class SyncManager:
                 continue
 
             mod_sync_info_map.append(
-                ModSyncInfo2(
-                    id=mod_id,
-                    mo_info=mo_info,
-                    source_info=source_info,
-                    status=mod_status,
-                )
+                ModSyncInfo2(id=mod_id, mo_info=mo_info, source_info=source_info)
             )
 
         # 处理剩余的本地 Mod (新增同步)
@@ -316,6 +314,7 @@ class SyncManager:
                 source_path=source_info.path,
                 timeupdated=source_info.timeupdated,
                 isworkshop=False,
+                sync_status=SyncStatus.SYNCABLE,
                 legacy_id=None,
                 legacy_icon=None,
                 legacy_manifest=None,
@@ -323,12 +322,7 @@ class SyncManager:
             )
 
             mod_sync_info_map.append(
-                ModSyncInfo2(
-                    id=mod_id,
-                    mo_info=mo_info,
-                    source_info=source_info,
-                    status=SyncStatus.SYNCABLE,
-                )
+                ModSyncInfo2(id=mod_id, mo_info=mo_info, source_info=source_info)
             )
 
         # 处理剩余的工坊 Mod (新增同步)
@@ -352,6 +346,7 @@ class SyncManager:
                 description=source_info.description,
                 source_path=source_info.path,
                 timeupdated=source_info.timeupdated,
+                sync_status=SyncStatus.SYNCABLE,
                 isworkshop=True,
                 legacy_id=None,
                 legacy_icon=None,
@@ -360,12 +355,7 @@ class SyncManager:
             )
 
             mod_sync_info_map.append(
-                ModSyncInfo2(
-                    id=mod_id,
-                    mo_info=mo_info,
-                    source_info=source_info,
-                    status=SyncStatus.SYNCABLE,
-                )
+                ModSyncInfo2(id=mod_id, mo_info=mo_info, source_info=source_info)
             )
         return mod_sync_info_map
 

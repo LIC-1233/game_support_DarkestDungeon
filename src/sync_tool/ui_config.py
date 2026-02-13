@@ -42,7 +42,7 @@ COLUMNS = [
         "status",
         "状态",
         ColumnType.TEXT,
-        lambda m: m.status,
+        lambda m: m.mo_info.sync_status,
         WidthType.FIXED,
         100,
     ),

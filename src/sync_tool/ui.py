@@ -164,7 +164,7 @@ class SyncTableModel(QAbstractTableModel):
         super().__init__(parent)
         self._data = data
         self._headers = [col.header for col in COLUMNS]
-        
+
         # 图标异步加载相关
         self._thread_pool: QThreadPool = QThreadPool.globalInstance()  # type: ignore[assignment]
         self._icon_signals = IconLoaderSignals()
@@ -198,11 +198,11 @@ class SyncTableModel(QAbstractTableModel):
 
         # --- 1. 处理字体颜色 (ForegroundRole) ---
         if role == Qt.ItemDataRole.ForegroundRole and is_target_side:
-            if item.status == SyncStatus.SYNCABLE:
+            if item.mo_info.sync_status == SyncStatus.SYNCABLE:
                 return QColor(128, 128, 128)  # 灰色
-            elif item.status == SyncStatus.UPDATEABLE:
+            elif item.mo_info.sync_status == SyncStatus.UPDATEABLE:
                 return QColor(46, 204, 113)  # 绿色 (Modern Emerald)
-            elif item.status == SyncStatus.OUTDATED:
+            elif item.mo_info.sync_status == SyncStatus.OUTDATED:
                 return QColor(243, 156, 18)  # 橙色
             return None
 
@@ -213,7 +213,7 @@ class SyncTableModel(QAbstractTableModel):
             value = column.value_getter(item)
             if value is None:
                 # 如果是同步状态，目标侧显示占位符
-                if is_target_side and item.status == SyncStatus.SYNCABLE:
+                if is_target_side and item.mo_info.sync_status == SyncStatus.SYNCABLE:
                     return "(等待同步...)"
                 return ""
             return str(value)
@@ -251,7 +251,7 @@ class SyncTableModel(QAbstractTableModel):
         key = (row, is_target_side)
         if key in self._loading_icons:
             return  # 已在加载中，不重复提交
-        
+
         self._loading_icons.add(key)
         runnable = IconLoaderRunnable(
             row=row,
@@ -265,21 +265,21 @@ class SyncTableModel(QAbstractTableModel):
         """图标加载完成回调 (在UI线程中执行)"""
         key = (row, is_target_side)
         self._loading_icons.discard(key)
-        
+
         if row >= len(self._data):
             return  # 行已不存在
-        
+
         item = self._data[row]
         pixmap = QPixmap.fromImage(image) if not image.isNull() else QPixmap()
-        
+
         if is_target_side:
             # 如果需要置灰
-            if item.status == SyncStatus.SYNCABLE:
+            if item.mo_info.sync_status == SyncStatus.SYNCABLE:
                 pixmap = make_pixmap_grayscale(pixmap)
             item.cached_pixmap2 = pixmap
         else:
             item.cached_pixmap1 = pixmap
-        
+
         # 通知视图更新该单元格
         # 找到图标列的索引
         icon_col = None
@@ -291,7 +291,7 @@ class SyncTableModel(QAbstractTableModel):
                 elif not is_target_side and "2" not in col.field:
                     icon_col = i
                     break
-        
+
         if icon_col is not None:
             idx = self.index(row, icon_col)
             self.dataChanged.emit(idx, idx, [Qt.ItemDataRole.DecorationRole])
@@ -718,7 +718,9 @@ class SyncUI(QWidget):
             self._organizer.refresh()
 
     def _process_pending_sync(self, data: list[ModSyncInfo2]):
-        syncable_tasks = [item for item in data if item.status == SyncStatus.SYNCABLE]
+        syncable_tasks = [
+            item for item in data if item.mo_info.sync_status == SyncStatus.SYNCABLE
+        ]
         logger.debug(f"Found {len(syncable_tasks)} syncable tasks")
         if syncable_tasks:
             self._execute_batch_tasks(syncable_tasks)
@@ -727,7 +729,7 @@ class SyncUI(QWidget):
 
     def _process_pending_update(self, data: list[ModSyncInfo2]):
         updateable_tasks = [
-            item for item in data if item.status == SyncStatus.UPDATEABLE
+            item for item in data if item.mo_info.sync_status == SyncStatus.UPDATEABLE
         ]
         logger.debug(f"Found {len(updateable_tasks)} updateable tasks")
         if updateable_tasks:
@@ -736,7 +738,9 @@ class SyncUI(QWidget):
             QMessageBox.information(self, "提示", "没有发现需要更新的 Mod。")
 
     def _process_pending_upgrade(self, data: list[ModSyncInfo2]):
-        outdated_tasks = [item for item in data if item.status == SyncStatus.OUTDATED]
+        outdated_tasks = [
+            item for item in data if item.mo_info.sync_status == SyncStatus.OUTDATED
+        ]
         logger.debug(f"Found {len(outdated_tasks)} outdated tasks")
         if outdated_tasks:
             self._execute_batch_tasks(outdated_tasks)
@@ -801,7 +805,7 @@ class SyncUI(QWidget):
         """为指定行创建并注入状态卡片"""
         status_col_idx = SyncTableModel._ID_TO_INDEX["status"]
         item = self.model._data[row]
-        status = item.status
+        status = item.mo_info.sync_status
 
         # 1. 映射配置：(文字, 背景色)
         status_map = {
@@ -856,17 +860,17 @@ class SyncUI(QWidget):
         btn_text = "同步"
         btn_style = SYNC_TOOL_SYNC_BUTTON_STYLE
 
-        if item.status == SyncStatus.SYNCABLE:
+        if item.mo_info.sync_status == SyncStatus.SYNCABLE:
             btn_text = "同步"
-        elif item.status == SyncStatus.UPDATEABLE:
+        elif item.mo_info.sync_status == SyncStatus.UPDATEABLE:
             btn_text = "更新"
             # 在原有样式基础上叠加绿色背景
             btn_style += "QPushButton { background-color: #27ae60; }"
-        elif item.status == SyncStatus.OUTDATED:
+        elif item.mo_info.sync_status == SyncStatus.OUTDATED:
             btn_text = "升级"
             # 橙色背景 (Warning/Upgrade)
             btn_style += "QPushButton { background-color: #f39c12; }"
-        elif item.status == SyncStatus.SYNCED:
+        elif item.mo_info.sync_status == SyncStatus.SYNCED:
             btn_text = "重新同步"
             btn_style += "QPushButton { background-color: #95a5a6; }"
 

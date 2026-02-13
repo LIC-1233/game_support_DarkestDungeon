@@ -83,8 +83,9 @@ class ModXmlData:
 @dataclass
 class MoModInfo:
     path: Path
+    sync_status: SyncStatus  # 同步状态
+    name: str
     id: str | None = None
-    name: str | None = None
     icon: Path | None = None
     description: str | None = None
     source_path: Path | None = None
@@ -100,6 +101,7 @@ class MoModInfo:
     _CONFIG_KEY_SOURCE_PATH = "source_path"
     _CONFIG_KEY_TIMEUPDATED = "timeupdated"
     _CONFIG_KEY_ISWORKSHOP = "isworkshop"
+    _CONFIG_KEY_SYNC_STATUS = "sync_status"  # 存储同步状态
     _CONFIG_KEY_SYNC_ENABLED = "sync_enabled"  # TODO: 这个配置项目前没有使用，可以在后续功能中添加同步忽略相关逻辑
     _CONFIG_KEY_UPDATE_ENABLED = "update_enabled"  # 同上，暂未使用
 
@@ -144,6 +146,17 @@ class MoModInfo:
             mod_interface, plugin_name, cls._CONFIG_KEY_ISWORKSHOP
         )
 
+        # 读取同步状态
+        plugin_sync_status: SyncStatus = SyncStatus.SYNCED
+        status_str = _get_str_setting(
+            mod_interface, plugin_name, cls._CONFIG_KEY_SYNC_STATUS
+        )
+        if status_str:
+            try:
+                plugin_sync_status = SyncStatus[status_str]
+            except KeyError:
+                pass
+
         return cls(
             path=Path(mod_interface.absolutePath()),
             id=plugin_id,
@@ -151,6 +164,7 @@ class MoModInfo:
             source_path=Path(plugin_source_path) if plugin_source_path else None,
             timeupdated=plugin_timeupdated,
             isworkshop=plugin_isworkshop,
+            sync_status=plugin_sync_status,
         )
 
     def save_to_plugin_settings(
@@ -179,6 +193,11 @@ class MoModInfo:
         if self.isworkshop is not None:
             mod_interface.setPluginSetting(
                 plugin_name, self._CONFIG_KEY_ISWORKSHOP, self.isworkshop
+            )
+
+        if self.sync_status is not None:
+            mod_interface.setPluginSetting(
+                plugin_name, self._CONFIG_KEY_SYNC_STATUS, self.sync_status.name
             )
 
 
@@ -211,7 +230,6 @@ class SourceModInfo:
 class ModSyncInfo2:
     id: str
     mo_info: MoModInfo
-    status: SyncStatus
     source_info: SourceModInfo | None = None
     cached_pixmap1: QPixmap | None = None  # 缓存源图标
     cached_pixmap2: QPixmap | None = None  # 缓存目标图标
