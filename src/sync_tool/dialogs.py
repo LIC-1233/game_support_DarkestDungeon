@@ -1,5 +1,7 @@
 """同步工具对话框组件"""
 
+from pathlib import Path
+
 import mobase
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
@@ -13,7 +15,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..utils.logger import logger
-from .data_types import ModSyncInfo2, MoModInfo
+from .data_types import ModSyncInfo2, ModXmlData, MoModInfo
 from .workers import ModCreationContext, SyncManager, SyncWorker
 
 
@@ -72,6 +74,10 @@ class SyncProgressDialog(QDialog):
             self.on_request_save_settings,
             type=Qt.ConnectionType.QueuedConnection,  # type: ignore
         )
+        self.worker.request_update_metadata.connect(
+            self.on_request_update_metadata,
+            type=Qt.ConnectionType.QueuedConnection,  # type: ignore
+        )
         self._organizer = organizer  # 保存引用
         # 连接信号
         self.worker.progress_total.connect(self.update_total)
@@ -86,17 +92,45 @@ class SyncProgressDialog(QDialog):
         """在主线程中安全执行"""
         try:
             self.lbl_status.setText(f"正在创建 Mod: {ctx.name}...")
-            mod_interface: mobase.IModInterface = self._organizer.createMod(
-                mobase.GuessedString(ctx.name)
-            )
+            mod_interface = self._organizer.createMod(mobase.GuessedString(ctx.name))
+
             if mod_interface:
                 ctx.mod_interface = mod_interface
                 ctx.success = True
+
+                # 在主线程提取属性，存入 Context
+                # 这样 Worker 就不需要调用 mod_interface 的方法了
+                ctx.created_path = Path(mod_interface.absolutePath())
+                ctx.created_name = mod_interface.name()
             else:
                 ctx.success = False
                 ctx.error_msg = "Organizer 返回了空的 Mod 接口"
         except Exception as e:
-            self.on_error(str(e))
+            ctx.success = False
+            ctx.error_msg = str(e)  # 捕获错误传回
+
+    def on_request_update_metadata(self, mod_name: str, xml_data: ModXmlData):
+        """[新增] 在主线程安全更新 Mod 元数据"""
+        mod = self._organizer.modList().getMod(mod_name)
+        if not mod:
+            return
+
+        try:
+            # 这里的操作是安全的，因为我们在主线程
+            if not mod.version().isValid() and xml_data.versions:
+                mod.setVersion(mobase.VersionInfo(*xml_data.versions))
+
+            current_categories = mod.categories()
+            for tag in xml_data.tags:
+                if tag not in current_categories:
+                    mod.addCategory(str(tag))
+
+            if not mod.url() and xml_data.published_file_id:
+                mod.setUrl(
+                    f"https://steamcommunity.com/sharedfiles/filedetails/?id={xml_data.published_file_id}"
+                )
+        except Exception as e:
+            logger.error(f"Error updating metadata for {mod_name}: {e}")
 
     def on_request_save_settings(
         self, mod_interface: mobase.IModInterface, mo_info: MoModInfo

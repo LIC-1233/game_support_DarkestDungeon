@@ -24,6 +24,8 @@ class ModCreationContext:
 
     def __init__(self, name: str):
         self.name = name
+        self.created_path: Path
+        self.created_name: str
         self.mod_interface: mobase.IModInterface | None = None
         self.success = False
         self.error_msg: str | None = None
@@ -38,6 +40,7 @@ class SyncWorker(QThread):
     error_occurred = pyqtSignal(str)  # 错误信息
     request_create_mod = pyqtSignal(object)  # 请求主线程创建mod，参数为mod名称
     request_save_settings = pyqtSignal(object, object)
+    request_update_metadata = pyqtSignal(str, object)
 
     def __init__(
         self,
@@ -365,31 +368,34 @@ class SyncWorker(QThread):
 
             if ctx.success and ctx.mod_interface:
                 # 预先保存一次设置，防止中间崩溃丢失关联
-                self._initial_save_new_mod(ctx.mod_interface, task)
+                self._initial_save_new_mod(ctx, task)  # 传 ctx 而不是 interface
                 return ctx.mod_interface
             else:
                 raise RuntimeError(f"Mod 创建失败: {ctx.error_msg}")
 
-    def _initial_save_new_mod(
-        self, mod_interface: mobase.IModInterface, task: ModSyncInfo2
-    ):
-        """新 Mod 创建后的初始保存"""
+    def _initial_save_new_mod(self, ctx: ModCreationContext, task: ModSyncInfo2):
+        """新 Mod 创建后的初始保存 - 线程安全版"""
         id_val = task.mo_info.id
         isworkshop = id_val is not None
         source_path_prefix = "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
         source_path = source_path_prefix + task.source_info.path.name  # type: ignore
 
-        # 创建临时 info 用于保存
+        # 安全：直接使用主线程回填的字符串/路径，不触碰 C++ 对象
+        safe_path = ctx.created_path
+        safe_name = ctx.created_name
+
         temp_info = MoModInfo(
-            path=Path(mod_interface.absolutePath()),
+            path=safe_path,
             sync_status=SyncStatus.SYNCED,
             id=id_val,
-            name=mod_interface.name(),
+            name=safe_name,
             source_path=Path(source_path),
-            timeupdated=0,  # 尚未完成复制
+            timeupdated=0,
             isworkshop=isworkshop,
         )
-        self.request_save_settings.emit(mod_interface, temp_info)
+
+        # 发送给主线程保存，ctx.mod_interface 仅作为一个“指针”传回去，Worker 不碰它
+        self.request_save_settings.emit(ctx.mod_interface, temp_info)
 
     def _clean_destination_folder(self, dst: Path):
         """清理目标文件夹，保留 meta.ini"""
@@ -410,37 +416,21 @@ class SyncWorker(QThread):
     def _apply_xml_metadata(
         self, mod_interface: mobase.IModInterface, src_path: Path, task: ModSyncInfo2
     ):
-        """解析 project.xml 并应用到 Mod 属性（版本、分类、URL）"""
+        """解析 XML 并请求主线程应用"""
         project_xml = src_path / "project.xml"
         if not project_xml.exists():
             return
 
         try:
+            # 1. 在 Worker 线程做繁重的 IO/解析工作 (这是安全的)
             mod_xml_data = self._manager.parse_project_xml(project_xml)
-            isworkshop = task.mo_info.isworkshop
 
-            # 1. 设置版本
-            if not mod_interface.version().isValid() and mod_xml_data.versions:
-                # 假设 versions 是一个可以解包为 version 构造函数的列表/元组
-                mod_interface.setVersion(mobase.VersionInfo(*mod_xml_data.versions))
+            # 2. 将解析好的数据发送给主线程去应用
+            # 绝对不要在这里调用 mod_interface.setVersion()
+            self.request_update_metadata.emit(mod_interface.name(), mod_xml_data)
 
-            # 2. 添加分类
-            current_categories = mod_interface.categories()
-            for tag in mod_xml_data.tags:
-                if tag not in current_categories:
-                    mod_interface.addCategory(str(tag))
-
-            # 3. 设置 URL (仅 Workshop)
-            if (
-                not mod_interface.url()
-                and isworkshop
-                and mod_xml_data.published_file_id
-            ):
-                mod_interface.setUrl(
-                    f"https://steamcommunity.com/sharedfiles/filedetails/?id={mod_xml_data.published_file_id}"
-                )
         except Exception as e:
-            logger.warning(f"应用元数据失败，但不影响文件同步: {e}")
+            logger.warning(f"元数据解析失败: {e}")
 
 
 class DataLoader(QThread):
