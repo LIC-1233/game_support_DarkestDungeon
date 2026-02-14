@@ -23,7 +23,7 @@ from .mod_data_content import DarkestDungeonModDataContent
 from .save import DarkestDungeonSaveGameInfo
 from .utils.instance_manager import managed
 from .utils.json_merger import JsonMerger
-from .utils.logger import logger
+from .utils.logger import LogTimer, logger
 from .utils.trinket_rarity_merger import trinket_rarity_merge
 
 
@@ -49,7 +49,6 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
     def get_ordered_activated_mod_names(self) -> list[str]:
         mod_names = []
         for i in self._organizer.modList().allModsByProfilePriority():
-            logger.debug(f"mod {i} state: {self._organizer.modList().state(i)}")
             if self._organizer.modList().state(i) & mobase.ModState.ACTIVE:
                 mod_names.append(i)
         return mod_names
@@ -97,6 +96,7 @@ class Mapper:
         self.excluded_manifest_files: set[Path] = set()
         return
 
+    @LogTimer("Generating modfiles.txt by scanning all mods")
     def fast_scan_all_mods(self) -> dict[Path, int]:
         def scan_mod_folder(current_path, base_path) -> dict[Path, int]:
             mod_data = {}
@@ -137,10 +137,10 @@ class Mapper:
             for relative_path, size in manifest.items():
                 f.write(f"{relative_path} {size}\n")
 
+    @LogTimer("preloading static resource")
     def preload_static_resource(self):
         static_resource_mapping: list[mobase.Mapping] = []
         relative_path_file: dict[Path, Path] = {}
-        logger.info("preloading static resource")
         for mod_name in self.mod_names:
             for folder in STATIC_RESOURCE_FOLDER:
                 if (self.mod_path / mod_name / folder).exists():
@@ -155,36 +155,41 @@ class Mapper:
         logger.info(f"preload static resource: {len(static_resource_mapping)}")
         return static_resource_mapping
 
+    @LogTimer("merging same file json")
     def merge_same_file_json(self) -> None:
-        same_file_count = 0
         for source in SAME_TO_MERGE_JSON:
             for file in self.overwrite_path.glob(source.regex):
                 file.unlink()
-        logger.info("merging same file json")
+
         for source in SAME_TO_MERGE_JSON:
+            same_file_count = 0
             relative_path_file: dict[Path, list[Path]] = defaultdict(list)
+
+            # 收集所有 MOD 中相同路径的文件
             for mod_name in self.mod_names:
                 for file in (self.mod_path / mod_name).glob(source.regex):
                     relative_path_file[
                         file.relative_to(self.mod_path / mod_name)
                     ].append(file)
-                for relative_path, files in relative_path_file.items():
-                    if len(files) > 1:
-                        same_file_count += 1
-                        logger.debug(f"merging {relative_path}")
-                        result = self.json_merger.smerge_jsons(files, source.identifier)
-                        merged_file = self.overwrite_path / relative_path
-                        merged_file.parent.mkdir(parents=True, exist_ok=True)
-                        with open(merged_file, "w+", encoding="utf-8") as f:
-                            f.write(json.dumps(result, ensure_ascii=False))
-        logger.info(f"merged same file json: {same_file_count}")
 
+            # 对于每个相同路径的文件，进行合并
+            for relative_path, files in relative_path_file.items():
+                if len(files) > 1:
+                    same_file_count += 1
+                    result = self.json_merger.smerge_jsons(files, source.identifier)
+                    merged_file = self.overwrite_path / relative_path
+                    merged_file.parent.mkdir(parents=True, exist_ok=True)
+                    with open(merged_file, "w+", encoding="utf-8") as f:
+                        f.write(json.dumps(result, ensure_ascii=False))
+
+            logger.debug(f"merged same file json: {source}: {same_file_count}")
+
+    @LogTimer("merging same file darkest")
     def merge_same_file_darkest(self) -> None:
         same_file_count = 0
         for source in SAME_TO_MERGE_DARKEST:
             for file in self.overwrite_path.glob(source):
                 file.unlink()
-        logger.info("merging same file darkest")
         for source in SAME_TO_MERGE_DARKEST:
             relative_path_file: dict[Path, list[Path]] = defaultdict(list)
             for mod_name in self.mod_names:
@@ -192,6 +197,7 @@ class Mapper:
                     relative_path_file[
                         file.relative_to(self.mod_path / mod_name)
                     ].append(file)
+
                 for relative_path, files in relative_path_file.items():
                     if len(files) > 1:
                         same_file_count += 1
@@ -205,12 +211,13 @@ class Mapper:
                                     raise ValueError(f"cant get encoding of {file}")
                                 content = file.read_text(encoding=results.encoding)
                                 f.write(content + "\n")
+
         logger.info(f"merged same file darkest: {same_file_count}")
 
+    @LogTimer("reordering files")
     def reorder_files(self):
         reorder_files_mapping: list[mobase.Mapping] = []
         excluded_manifest_files: set[Path] = set()
-        logger.info("reordering file")
         for regex in REORDER_FILES:
             for index, mod_name in enumerate(self.mod_names):
                 regex_files = list((self.mod_path / mod_name).glob(regex))
@@ -229,6 +236,7 @@ class Mapper:
         logger.info(f"reordered files: {len(reorder_files_mapping)}")
         return reorder_files_mapping
 
+    @LogTimer("reordering trinkets rarity files")
     def reorder_trinkets_rarity_files(self):
         trinket_pattern = "trinkets/*rarities.trinkets.json"
         rarity_files: list[Path] = []
@@ -237,6 +245,7 @@ class Mapper:
             rarity_files += list((self.mod_path / mod_name).glob(trinket_pattern))
         return trinket_rarity_merge(rarity_files, self.data_path / "trinkets")
 
+    @LogTimer("mapping")
     def mapping(self):
         self.manifest = {}
         mappings: list[mobase.Mapping] = []

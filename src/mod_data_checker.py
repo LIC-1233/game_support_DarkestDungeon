@@ -57,7 +57,6 @@ class DarkestDungeonModDataChecker(mobase.ModDataChecker):
             if not entry.isDir():
                 continue
             elif casefold_name in self.validDirNames:
-                logger.debug("All valid, marking as VALID")
                 return mobase.ModDataChecker.VALID
 
         logger.warning(
