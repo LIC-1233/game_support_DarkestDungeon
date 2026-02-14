@@ -9,6 +9,7 @@ dependencies = [
     "psutil>=7.0.0",
     "pyqt6==6.7.0",
     "vdf>=3.4",
+    "watchdog>=6.0.0",
 ]
 
 [dependency-groups]

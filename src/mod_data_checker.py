@@ -1,46 +1,13 @@
 import mobase
 
+from .config import VALID_DIR_NAMES
 from .utils.logger import logger
 
 
 class DarkestDungeonModDataChecker(mobase.ModDataChecker):
     def __init__(self):
         super().__init__()
-        self.validDirNames = [
-            "activity_log",
-            "audio",
-            "campaign",
-            "colours",
-            "curios",
-            "cursors",
-            "dlc",
-            "dungeons",
-            "effects",
-            "fe_flow",
-            "fonts",
-            "fx",
-            "game_over",
-            "heroes",
-            "inventory",
-            "loading_screen",
-            "localization",
-            "loot",
-            "maps",
-            "modes",
-            "monsters",
-            "overlays",
-            "panels",
-            "props",
-            "raid",
-            "raid_result",
-            "scripts",
-            "scrolls",
-            "shaders",
-            "shared",
-            "trinkets",
-            "upgrades",
-            "video",
-        ]
+        self.validDirNames = VALID_DIR_NAMES
         self.FixableFileNames = ["project.xml", "preview_icon.png", "modfiles.txt"]
 
     def dataLooksValid(

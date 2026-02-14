@@ -2,6 +2,42 @@ from pathlib import Path
 
 from .utils.json_merger import mergeFile_regex_data
 
+VALID_DIR_NAMES = {
+    "activity_log",
+    "audio",
+    "campaign",
+    "colours",
+    "curios",
+    "cursors",
+    "dlc",
+    "dungeons",
+    "effects",
+    "fe_flow",
+    "fonts",
+    "fx",
+    "game_over",
+    "heroes",
+    "inventory",
+    "loading_screen",
+    "localization",
+    "loot",
+    "maps",
+    "modes",
+    "monsters",
+    "overlays",
+    "panels",
+    "props",
+    "raid",
+    "raid_result",
+    "scripts",
+    "scrolls",
+    "shaders",
+    "shared",
+    "trinkets",
+    "upgrades",
+    "video",
+}
+
 ASSETS_PATH = Path("plugins/game_support_DarkestDungeon/assets")
 
 STATIC_RESOURCE_FOLDER = {
