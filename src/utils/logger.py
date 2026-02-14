@@ -64,6 +64,7 @@ class LogTimer:
         self.subtasks = []
 
     def __enter__(self):
+        self.subtasks = []
         self.start = time.perf_counter()
         # 先记录，再增加深度（或者反过来，取决于你希望开始标志是否缩进）
         self.logger.log(self.log_level, f"🚀 [开始] {self.name}")
