@@ -46,9 +46,6 @@ class DarkestDungeonModDataChecker(mobase.ModDataChecker):
     def dataLooksValid(
         self, filetree: mobase.IFileTree
     ) -> mobase.ModDataChecker.CheckReturn:
-        logger.debug(
-            f"Checking validity of mod data in filetree with {len(list(filetree))} entries in mod [{filetree.path()}]"
-        )
 
         for fixable_name in self.FixableFileNames:
             if filetree.exists(fixable_name):

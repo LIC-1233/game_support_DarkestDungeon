@@ -49,6 +49,7 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
     def get_ordered_activated_mod_names(self) -> list[str]:
         mod_names = []
         for i in self._organizer.modList().allModsByProfilePriority():
+            logger.debug(f"mod {i} state: {self._organizer.modList().state(i)}")
             if self._organizer.modList().state(i) & mobase.ModState.ACTIVE:
                 mod_names.append(i)
         return mod_names
@@ -63,14 +64,18 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
                     pass
             return False
 
-        if not is_steam_runing() and Path(file).name == "darkest.exe":
-            raise OSError(
-                "Steam 没有运行！ 先运行Steam！\nSteam is not running! RUN STEAM FIRST!"
-            )
-        if "-skipvalidation" not in arguments.split(" "):
-            raise OSError(
-                "启动参数缺少 -skipvalidation 参数！\nMissing -skipvalidation parameter in launch parameters!"
-            )
+        if (
+            Path(file).name == "darkest.exe"
+            and Path(file).parent.parent.name == "_windows"
+        ):
+            if not is_steam_runing():
+                raise OSError(
+                    "Steam 没有运行！ 先运行Steam！\nSteam is not running! RUN STEAM FIRST!"
+                )
+            if "-skipvalidation" not in arguments.split(" "):
+                raise OSError(
+                    "启动参数缺少 -skipvalidation 参数！\nMissing -skipvalidation parameter in launch parameters!"
+                )
         return True
 
     def mappings(self) -> list[mobase.Mapping]:
