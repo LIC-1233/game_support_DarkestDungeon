@@ -1,5 +1,4 @@
 import json
-import os
 import shutil
 import threading
 from collections import defaultdict
@@ -15,7 +14,6 @@ from .config import (
     SAME_TO_MERGE_DARKEST,
     SAME_TO_MERGE_JSON,
     STATIC_RESOURCE_FOLDER,
-    VALID_DIR_NAMES,
 )
 from .game_basic import DarkestDungeonGameBasic
 from .mod_data_checker import DarkestDungeonModDataChecker
@@ -56,52 +54,6 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
             target=self._background_initial_scan, daemon=True
         )
         scan_thread.start()
-
-    def _scan_folder(self, folder_path, base_path):
-        """
-        :param folder_path: 当前扫描的根目录
-        :param base_path: 用于计算相对路径的基准
-        """
-        valid_first_level_dirs = VALID_DIR_NAMES
-        local_data: dict[Path, int] = {}
-        base_p = Path(base_path)
-
-        # stack 存储元组: (当前路径字符串, 当前深度)
-        # 初始深度为 0 (代表 folder_path 本身)
-        stack = [(str(folder_path), 0)]
-
-        while stack:
-            current_path, depth = stack.pop()
-            try:
-                with os.scandir(current_path) as it:
-                    for entry in it:
-                        # --- 核心过滤逻辑开始 ---
-                        if depth == 0:
-                            # 当前在根目录下，处理一级内容
-                            logger.debug(f"Scanning root level: {entry.name}")
-                            if (
-                                entry.is_dir(follow_symlinks=False)
-                                and entry.name in valid_first_level_dirs
-                            ):
-                                # 只有在有效集合内的一级子文件夹才加入 stack，深度设为 1
-                                stack.append((entry.path, 1))
-
-                            # 如果是 entry.is_file()，根据需求直接不记录，不做处理
-                            continue
-                        # --- 核心过滤逻辑结束 ---
-
-                        # 深度 > 0 的处理逻辑（已进入有效的一级子文件夹内部）
-                        if entry.is_file():
-                            rel_path = Path(entry.path).relative_to(base_p)
-                            local_data[rel_path] = entry.stat().st_size
-                        elif entry.is_dir(follow_symlinks=False):
-                            # 继续向下层扫描，深度不再需要精确计算，维持 > 0 即可
-                            stack.append((entry.path, depth + 1))
-
-            except PermissionError:
-                continue
-
-        return local_data
 
     @LogTimer("Initial background file scan")
     def _background_initial_scan(self):

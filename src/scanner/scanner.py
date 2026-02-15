@@ -9,7 +9,6 @@ from watchdog.observers import Observer
 
 from ..config import VALID_DIR_NAMES
 from ..utils.logger import LogTimer, logger
-from .watchdog import ModFileEventHandler
 
 try:
     import pytsk3
@@ -38,6 +37,9 @@ class ModFileScanner:
         self._scan_complete_event = threading.Event()
 
     def _start_watchdog(self):
+
+        from .watchdog import ModFileEventHandler
+
         # 2. 启动 Watchdog
         self.observer = Observer()
         # 监听 mods 目录
@@ -201,7 +203,6 @@ class ModFileScanner:
                         # --- 核心过滤逻辑开始 ---
                         if depth == 0:
                             # 当前在根目录下，处理一级内容
-                            logger.debug(f"Scanning root level: {entry.name}")
                             if (
                                 entry.is_dir(follow_symlinks=False)
                                 and entry.name in valid_first_level_dirs
