@@ -66,9 +66,6 @@ class ModFileEventHandler(FileSystemEventHandler):
             mod_name = parts[0]
             rel_path = Path(parts[1])
 
-            if rel_path.parts[0] not in VALID_DIR_NAMES:  # TODO 测试完整性
-                return None, None  # 一级子文件夹不在允许列表中，忽略
-
             return mod_name, rel_path
 
     def _process_event(self, event_type, src_path, dest_path=None):
@@ -99,7 +96,11 @@ class ModFileEventHandler(FileSystemEventHandler):
                 # 必须确认文件存在（防止瞬间删除导致的竞争）
                 if os.path.exists(target_path_str):
                     mod_name, rel_path = self._get_mod_and_relpath(target_path_str)
-                    if mod_name and rel_path:
+                    if (
+                        mod_name
+                        and rel_path
+                        and rel_path.parts[0] not in VALID_DIR_NAMES
+                    ):
                         if mod_name not in self.game.manifest_cache:
                             self.game.manifest_cache[mod_name] = {}
 
