@@ -64,8 +64,8 @@ def trinket_rarity_merge(files: list[Path], trinkets_path: Path):
 
     logger.debug(f"稀有度依赖关系：{file_ref_files}")
 
-    graph: dict[Path, list[Path]] = defaultdict(list)
-    in_degree = {file: 0 for file in files}
+    graph: dict[Path, list[Path]] = defaultdict(list[Path])
+    in_degree: dict[Path, int] = {file: 0 for file in files}
     for file, ref_files in file_ref_files.items():
         for ref_file in ref_files:
             graph[ref_file].append(file)
@@ -73,13 +73,13 @@ def trinket_rarity_merge(files: list[Path], trinkets_path: Path):
     queue = [file for file in files if in_degree[file] == 0]
     sorted_order: list[Path] = []
     while queue:
-        file = queue.pop(0)
+        file: Path = queue.pop(0)
         sorted_order.append(file)
 
-        for next_project in graph[file]:
-            in_degree[next_project] -= 1
-            if in_degree[next_project] == 0:
-                queue.append(next_project)
+        for next_file in graph[file]:
+            in_degree[next_file] -= 1
+            if in_degree[next_file] == 0:
+                queue.append(next_file)
 
     if not len(sorted_order) == len(files):
         # 如果存在循环依赖，则无法完成拓扑排序
