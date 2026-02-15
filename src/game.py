@@ -65,6 +65,10 @@ class ModFileEventHandler(FileSystemEventHandler):
 
             mod_name = parts[0]
             rel_path = Path(parts[1])
+
+            if rel_path.parts[0] not in VALID_DIR_NAMES:  # TODO 测试完整性
+                return None, None  # 一级子文件夹不在允许列表中，忽略
+
             return mod_name, rel_path
 
     def _process_event(self, event_type, src_path, dest_path=None):
@@ -181,7 +185,6 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
         """
         :param folder_path: 当前扫描的根目录
         :param base_path: 用于计算相对路径的基准
-        :param valid_first_level_dirs: 允许进入的一级子文件夹名称集合 (例如 {'src', 'lib'})
         """
         valid_first_level_dirs = VALID_DIR_NAMES
         local_data: dict[Path, int] = {}
@@ -199,10 +202,14 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
                         # --- 核心过滤逻辑开始 ---
                         if depth == 0:
                             # 当前在根目录下，处理一级内容
-                            if entry.is_dir(follow_symlinks=False):
+                            logger.debug(f"Scanning root level: {entry.name}")
+                            if (
+                                entry.is_dir(follow_symlinks=False)
+                                and entry.name in valid_first_level_dirs
+                            ):
                                 # 只有在有效集合内的一级子文件夹才加入 stack，深度设为 1
-                                if entry.name in valid_first_level_dirs:
-                                    stack.append((entry.path, 1))
+                                stack.append((entry.path, 1))
+
                             # 如果是 entry.is_file()，根据需求直接不记录，不做处理
                             continue
                         # --- 核心过滤逻辑结束 ---
