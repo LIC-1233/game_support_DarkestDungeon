@@ -26,6 +26,7 @@ def get_drive_path(path: Path) -> str | None:
     return f"\\\\.\\{drive}"
 
 
+# TODO: 还是有问题，没有完全扫描所有文件，后面update的reorder的文件没有正常加载
 class ModFileScanner:
     def __init__(self, mod_path: Path, overwrite_path: Path):
         self.mod_path = mod_path
