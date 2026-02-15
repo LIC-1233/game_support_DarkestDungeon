@@ -31,9 +31,10 @@ class ModFileScanner:
     def __init__(self, mod_path: Path, overwrite_path: Path):
         self.mod_path = mod_path
         self.overwrite_path = overwrite_path
-        self.manifest_cache: dict[str, dict[Path, int]] = defaultdict(dict)
+        # manifest_cache 键/值统一为字符串类型路径
+        self.manifest_cache: dict[str, dict[str, int]] = defaultdict(dict)
         self.manifest_lock = threading.Lock()
-        self.excluded_manifest_files: set[Path] = set()
+        self.excluded_manifest_files: set[str] = set()
         self._scan_complete_event = threading.Event()
 
     def _start_watchdog(self):
@@ -82,7 +83,7 @@ class ModFileScanner:
         if not targets:
             return False
 
-        local_cache: dict[str, dict[Path, int]] = defaultdict(dict)
+        local_cache: dict[str, dict[str, int]] = defaultdict(dict)
 
         # 按驱动器分组
         by_drive: dict[str, list[tuple[Path, bool]]] = defaultdict(list)
@@ -111,11 +112,11 @@ class ModFileScanner:
                         full_data = scanner.scan_folder(path, filter_depth=1)
 
                         for rel_path, size in full_data.items():
-                            parts = rel_path.parts
+                            parts = rel_path.split(os.sep)
                             if len(parts) < 2:
                                 continue
                             mod_name = parts[0]
-                            file_rel = Path(*parts[1:])
+                            file_rel = os.path.join(*parts[1:])
                             local_cache[mod_name][file_rel] = size
 
         except Exception as e:
@@ -155,7 +156,7 @@ class ModFileScanner:
             def scan_single_mod(entry):
                 mod_name = entry.name
                 mod_root = Path(entry.path)
-                mod_files: dict[Path, int] = self._scan_folder(mod_root, mod_root)
+                mod_files: dict[str, int] = self._scan_folder(mod_root, mod_root)
                 return mod_name, mod_files
 
             # 并发扫描每个 MOD
@@ -176,14 +177,17 @@ class ModFileScanner:
         total_files = sum(len(v) for v in self.manifest_cache.values())
         logger.info(f"Background scan completed. Total files: {total_files}")
 
-    def _scan_folder(self, folder_path, base_path):
+    def _scan_folder(self, folder_path, base_path) -> dict[str, int]:
         """
         :param folder_path: 当前扫描的根目录
         :param base_path: 用于计算相对路径的基准
         """
         valid_first_level_dirs = VALID_DIR_NAMES
-        local_data: dict[Path, int] = {}
-        base_p = Path(base_path)
+        local_data: dict[str, int] = {}
+        base_p_str = str(base_path)
+        if not base_p_str.endswith(os.sep):
+            base_p_str += os.sep
+        base_len = len(base_p_str)
 
         # stack 存储元组: (当前路径字符串, 当前深度)
         # 初始深度为 0 (代表 folder_path 本身)
@@ -211,7 +215,7 @@ class ModFileScanner:
 
                         # 深度 > 0 的处理逻辑（已进入有效的一级子文件夹内部）
                         if entry.is_file():
-                            rel_path = Path(entry.path).relative_to(base_p)
+                            rel_path = entry.path[base_len:]
                             local_data[rel_path] = entry.stat().st_size
                         elif entry.is_dir(follow_symlinks=False):
                             # 继续向下层扫描，深度不再需要精确计算，维持 > 0 即可
@@ -234,7 +238,7 @@ class TSKScanner:
         self.img = pytsk3.Img_Info(drive_path)  # type: ignore
         self.fs = pytsk3.FS_Info(self.img)  # type: ignore
 
-    def scan_folder(self, folder_path: Path, filter_depth: int = -1) -> dict[Path, int]:
+    def scan_folder(self, folder_path: Path, filter_depth: int = -1) -> dict[str, int]:
         """
         扫描指定文件夹
         :param folder_path: 绝对路径
@@ -248,7 +252,7 @@ class TSKScanner:
         rel_parts = folder_path.parts[1:]
         tsk_path = "/" + "/".join(rel_parts).replace("\\", "/")
 
-        results = {}
+        results: dict[str, int] = {}
         try:
             directory = self.fs.open_dir(path=tsk_path)
             self._recursive_scan(
@@ -300,4 +304,4 @@ class TSKScanner:
                         pass
                 # 检查是否为普通文件
                 elif entry.info.meta.type == pytsk3.TSK_FS_META_TYPE_REG:  # type: ignore
-                    results[Path(new_rel_path)] = entry.info.meta.size
+                    results[new_rel_path] = entry.info.meta.size

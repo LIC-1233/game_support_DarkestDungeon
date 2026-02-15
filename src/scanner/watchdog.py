@@ -24,9 +24,9 @@ class ModFileEventHandler(FileSystemEventHandler):
 
     def _get_mod_and_relpath(
         self, file_path_str: str
-    ) -> tuple[None, None] | tuple[Literal["_overwrite"], Path] | tuple[str, Path]:
+    ) -> tuple[None, None] | tuple[Literal["_overwrite"], str] | tuple[str, str]:
         """
-        辅助函数：解析绝对路径字符串，返回 (mod_name, relative_path_object)
+        辅助函数：解析绝对路径字符串，返回 (mod_name, relative_path_str)
         """
         # 快速检查路径前缀
         if not file_path_str.startswith(self.base_path_str):
@@ -37,7 +37,7 @@ class ModFileEventHandler(FileSystemEventHandler):
         rel_str: str = file_path_str[len(self.base_path_str) :].lstrip(os.sep)
 
         if self.is_overwrite:
-            return "_overwrite", Path(rel_str)
+            return "_overwrite", rel_str
         else:
             # 拆分第一级目录作为 mod_name
             parts: list[str] = rel_str.split(os.sep, 1)
@@ -45,7 +45,7 @@ class ModFileEventHandler(FileSystemEventHandler):
                 return None, None  # 只是 Mod 根目录下的文件或目录，忽略
 
             mod_name: str = parts[0]
-            rel_path = Path(parts[1])
+            rel_path = parts[1]
 
             return mod_name, rel_path
 
@@ -80,7 +80,7 @@ class ModFileEventHandler(FileSystemEventHandler):
                     if (
                         mod_name
                         and rel_path
-                        and rel_path.parts[0] not in VALID_DIR_NAMES
+                        and rel_path.split(os.sep)[0] in VALID_DIR_NAMES
                     ):
                         if mod_name not in self.scanner.manifest_cache:
                             self.scanner.manifest_cache[mod_name] = {}
