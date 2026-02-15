@@ -67,6 +67,7 @@ dependencies = [
     { name = "charset-normalizer" },
     { name = "psutil" },
     { name = "pyqt6" },
+    { name = "pytsk3" },
     { name = "vdf" },
     { name = "watchdog" },
 ]
@@ -82,6 +83,7 @@ requires-dist = [
     { name = "charset-normalizer", specifier = ">=3.4.4" },
     { name = "psutil", specifier = ">=7.0.0" },
     { name = "pyqt6", specifier = "==6.7.0" },
+    { name = "pytsk3", specifier = ">=20250801" },
     { name = "vdf", specifier = ">=3.4" },
     { name = "watchdog", specifier = ">=6.0.0" },
 ]
@@ -163,6 +165,12 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/b9/db/6924ec985be7d746772806b96ab81d24263ef72f0249f0573a82adaed75e/PyQt6_sip-13.10.0-cp313-cp313-win_amd64.whl", hash = "sha256:571900c44a3e38738d696234d94fe2043972b9de0633505451c99e2922cb6a34", size = 53580, upload-time = "2025-02-02T17:13:54.98Z" },
     { url = "https://files.pythonhosted.org/packages/77/c3/9e44729b582ee7f1d45160e8c292723156889f3e38ce6574f88d5ab8fa02/PyQt6_sip-13.10.0-cp313-cp313-win_arm64.whl", hash = "sha256:39cba2cc71cf80a99b4dc8147b43508d4716e128f9fb99f5eb5860a37f082282", size = 45446, upload-time = "2025-02-02T17:13:57.135Z" },
 ]
+
+[[package]]
+name = "pytsk3"
+version = "20250801"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/b1/68/54f597a6c4f18a8bd7e23ca6e8a370867a39d0caa8104c91b8500105875f/pytsk3-20250801.tar.gz", hash = "sha256:6acca9998d4610c46fdb7d637942dc354dca58b227d8cee3662ec99b4a8aa2bd", size = 3327891, upload-time = "2025-09-07T06:58:00.322Z" }
 
 [[package]]
 name = "types-psutil"

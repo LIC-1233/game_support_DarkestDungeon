@@ -8,6 +8,7 @@ dependencies = [
     "charset-normalizer>=3.4.4",
     "psutil>=7.0.0",
     "pyqt6==6.7.0",
+    "pytsk3>=20250801",
     "vdf>=3.4",
     "watchdog>=6.0.0",
 ]

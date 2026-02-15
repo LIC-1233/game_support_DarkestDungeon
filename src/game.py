@@ -3,14 +3,11 @@ import os
 import shutil
 import threading
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import mobase
 import psutil
 from charset_normalizer import from_path
-from watchdog.events import FileSystemEventHandler
-from watchdog.observers import Observer
 
 from .config import (
     ASSETS_PATH,
@@ -24,112 +21,11 @@ from .game_basic import DarkestDungeonGameBasic
 from .mod_data_checker import DarkestDungeonModDataChecker
 from .mod_data_content import DarkestDungeonModDataContent
 from .save import DarkestDungeonSaveGameInfo
+from .scanner.scanner import ModFileScanner
 from .utils.instance_manager import managed
 from .utils.json_merger import JsonMerger
 from .utils.logger import LogTimer, logger
 from .utils.trinket_rarity_merger import trinket_rarity_merge
-
-
-class ModFileEventHandler(FileSystemEventHandler):
-    """
-    监听文件变化并更新缓存
-    """
-
-    def __init__(
-        self, game_instance: "DarkestDungeonGame", base_path: Path, is_overwrite=False
-    ):
-        self.game = game_instance
-        self.base_path = base_path
-        self.base_path_str = str(base_path)  # 预存字符串用于加速处理
-        self.is_overwrite = is_overwrite
-
-    def _get_mod_and_relpath(self, file_path_str: str):
-        """
-        辅助函数：解析绝对路径字符串，返回 (mod_name, relative_path_object)
-        """
-        # 快速检查路径前缀
-        if not file_path_str.startswith(self.base_path_str):
-            return None, None
-
-        # 获取相对于 base_path 的路径字符串
-        # +1 是为了去掉路径分隔符 (例如 / 或 \)
-        rel_str = file_path_str[len(self.base_path_str) :].lstrip(os.sep)
-
-        if self.is_overwrite:
-            return "_overwrite", Path(rel_str)
-        else:
-            # 拆分第一级目录作为 mod_name
-            parts = rel_str.split(os.sep, 1)
-            if len(parts) < 2:
-                return None, None  # 只是 Mod 根目录下的文件或目录，忽略
-
-            mod_name = parts[0]
-            rel_path = Path(parts[1])
-
-            return mod_name, rel_path
-
-    def _process_event(self, event_type, src_path, dest_path=None):
-        if os.path.isdir(src_path):
-            return
-
-        with self.game.manifest_lock:
-            # 1. 处理删除 (Deleted 或 Moved_from)
-            if event_type in ["deleted", "moved"]:
-                mod_name, rel_path = self._get_mod_and_relpath(src_path)
-                if (
-                    mod_name
-                    and mod_name in self.game.manifest_cache
-                    and rel_path in self.game.manifest_cache[mod_name]
-                ):
-                    # 使用 pop 安全删除，防止并发导致的 key error
-                    self.game.manifest_cache[mod_name].pop(rel_path)
-                    logger.debug(f"[Watchdog] Removed: {mod_name} -> {rel_path}")
-
-            # 2. 处理新增 (Created, Modified 或 Moved_to)
-            target_path_str = dest_path if dest_path else src_path
-
-            # 如果是 moved，且目标是目录，也不处理（通常 watchdog 的 is_directory 属性在 moved 事件中指的是 src，需再次判断 dest）
-            if event_type == "moved" and os.path.isdir(target_path_str):
-                return
-
-            if event_type in ["created", "modified", "moved"]:
-                # 必须确认文件存在（防止瞬间删除导致的竞争）
-                if os.path.exists(target_path_str):
-                    mod_name, rel_path = self._get_mod_and_relpath(target_path_str)
-                    if (
-                        mod_name
-                        and rel_path
-                        and rel_path.parts[0] not in VALID_DIR_NAMES
-                    ):
-                        if mod_name not in self.game.manifest_cache:
-                            self.game.manifest_cache[mod_name] = {}
-
-                        try:
-                            # 获取大小
-                            size = os.stat(target_path_str).st_size
-                            self.game.manifest_cache[mod_name][rel_path] = size
-                            logger.debug(
-                                f"[Watchdog] Added/Updated: {mod_name} -> {rel_path}"
-                            )
-                        except OSError:
-                            pass
-
-    def on_created(self, event):
-        if not event.is_directory:
-            self._process_event("created", event.src_path)
-
-    def on_deleted(self, event):
-        if not event.is_directory:
-            self._process_event("deleted", event.src_path)
-
-    def on_modified(self, event):
-        if not event.is_directory:
-            self._process_event("modified", event.src_path)
-
-    def on_moved(self, event):
-        # moved 事件包含 src_path 和 dest_path
-        if not event.is_directory:
-            self._process_event("moved", event.src_path, event.dest_path)
 
 
 @managed
@@ -139,10 +35,6 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
     def __init__(self):
         super().__init__()
         mobase.IPluginFileMapper.__init__(self)
-        self.manifest_cache: dict[str, dict[Path, int]] = {}
-        self.manifest_lock = threading.RLock()
-        self.observer = None
-        self._scan_complete_event = threading.Event()
 
     def init(self, organizer: mobase.IOrganizer) -> bool:
         self._organizer = organizer
@@ -153,6 +45,7 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
         organizer.onAboutToRun(self.prerun_check)
         self.overwrite_path = Path(self._organizer.overwritePath())
         self.mod_path = Path(self._organizer.modsPath())
+        self.scanner = ModFileScanner(self.mod_path, self.overwrite_path)
         self.start_background_services()
 
         return True
@@ -163,24 +56,6 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
             target=self._background_initial_scan, daemon=True
         )
         scan_thread.start()
-
-    def _start_watchdog(self):
-        # 2. 启动 Watchdog
-        self.observer = Observer()
-        # 监听 mods 目录
-        mod_handler = ModFileEventHandler(self, self.mod_path, is_overwrite=False)
-        self.observer.schedule(mod_handler, str(self.mod_path), recursive=True)
-
-        # 监听 overwrite 目录
-        overwrite_handler = ModFileEventHandler(
-            self, self.overwrite_path, is_overwrite=True
-        )
-        self.observer.schedule(
-            overwrite_handler, str(self.overwrite_path), recursive=True
-        )
-
-        self.observer.start()
-        logger.info("Watchdog observer started.")
 
     def _scan_folder(self, folder_path, base_path):
         """
@@ -233,49 +108,11 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
         """
         后台扫描：直接按 MOD 文件夹分组存储
         """
-        logger.info("Starting background file scan (Grouped Strategy)...")
-
-        # 临时缓存，避免频繁锁竞争，最后一次性 update
-        local_cache = defaultdict(dict)
-
-        # 1. 扫描 Overwrite (视为一个名为 "_overwrite" 的特殊 MOD)
-        if self.overwrite_path.exists():
-            local_cache["_overwrite"] = self._scan_folder(
-                self.overwrite_path, self.overwrite_path
-            )
-
-        # 2. 扫描 Mods 文件夹
-        # 为了效率，先列出所有 MOD 文件夹，再单独扫描每个文件夹
-        # 这样避免了对每个文件做 relative_to(mods_path) 的昂贵操作
-        if self.mod_path.exists():
-            with os.scandir(self.mod_path) as it:
-                mod_entries = [entry for entry in it if entry.is_dir()]
-
-            def scan_single_mod(entry):
-                mod_name = entry.name
-                mod_root = Path(entry.path)
-                mod_files: dict[Path, int] = self._scan_folder(mod_root, mod_root)
-                return mod_name, mod_files
-
-            # 并发扫描每个 MOD
-            with ThreadPoolExecutor() as executor:
-                futures = [
-                    executor.submit(scan_single_mod, entry) for entry in mod_entries
-                ]
-                for future in futures:
-                    m_name, m_data = future.result()
-                    if m_data:
-                        local_cache[m_name] = m_data
-
-        # 更新全局缓存
-        with self.manifest_lock:
-            self.manifest_cache.update(local_cache)
-
-        self._scan_complete_event.set()
-        total_files = sum(len(v) for v in self.manifest_cache.values())
-        logger.info(f"Background scan completed. Total files: {total_files}")
-
-        self._start_watchdog()
+        if self.scanner.scan_tsk():
+            pass
+        else:
+            self.scanner.scan_os()
+        self.scanner._start_watchdog()
 
     def get_ordered_activated_mod_names(self) -> list[str]:
         mod_names = []
@@ -310,16 +147,16 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
 
     def mappings(self) -> list[mobase.Mapping]:
         # 确保初始扫描已完成
-        if not self._scan_complete_event.is_set():
+        if not self.scanner._scan_complete_event.is_set():
             logger.info("Waiting for initial file scan to complete...")
-            self._scan_complete_event.wait(timeout=30)  # 最多等30秒
+            self.scanner._scan_complete_event.wait(timeout=30)  # 最多等30秒
         mapper = Mapper(self)
         return mapper.mapping()
 
     def __del__(self):
-        if self.observer:
-            self.observer.stop()
-            self.observer.join()
+        if self.scanner.observer:
+            self.scanner.observer.stop()
+            self.scanner.observer.join()
 
 
 DarkestDungeonGame.setup()
@@ -328,6 +165,7 @@ DarkestDungeonGame.setup()
 class Mapper:
     def __init__(self, game: DarkestDungeonGame):
         self.game = game
+        self.scanner = game.scanner
         self.json_merger = game.json_merger
         self.mod_names = game.get_ordered_activated_mod_names()
         self.gamePath = game._gamePath
@@ -345,16 +183,16 @@ class Mapper:
         # self.mod_names 已经是按优先级排序好的 (MO2 list priority)
         # 注意：Python 字典 update 是后来的覆盖前面的，符合 MO2 覆盖逻辑
 
-        with self.game.manifest_lock:
+        with self.scanner.manifest_lock:
             # 遍历活跃 MOD 列表
             for mod_name in self.mod_names:
                 # 直接从缓存字典取，无需任何路径计算
-                mod_files = self.game.manifest_cache.get(mod_name)
+                mod_files = self.scanner.manifest_cache.get(mod_name)
                 if mod_files:
                     final_manifest.update(mod_files)
 
             # 2. 最后合并 Overwrite (最高优先级)
-            overwrite_files = self.game.manifest_cache.get("_overwrite")
+            overwrite_files = self.scanner.manifest_cache.get("_overwrite")
             if overwrite_files:
                 final_manifest.update(overwrite_files)
 
