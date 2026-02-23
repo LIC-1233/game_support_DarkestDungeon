@@ -26,7 +26,6 @@ def get_drive_path(path: Path) -> str | None:
     return f"\\\\.\\{drive}"
 
 
-# TODO: 还是有问题，没有完全扫描所有文件，后面update的reorder的文件没有正常加载
 class ModFileScanner:
     def __init__(self, mod_path: Path, overwrite_path: Path):
         self.mod_path = mod_path
@@ -218,6 +217,7 @@ class ModFileScanner:
                         # 深度 > 0 的处理逻辑（已进入有效的一级子文件夹内部）
                         if entry.is_file():
                             rel_path = entry.path[base_len:]
+                            rel_path = rel_path.replace(os.sep, "/")  # 统一路径分隔符
                             local_data[rel_path] = entry.stat().st_size
                         elif entry.is_dir(follow_symlinks=False):
                             # 继续向下层扫描，深度不再需要精确计算，维持 > 0 即可

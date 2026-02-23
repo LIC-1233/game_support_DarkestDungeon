@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import threading
 from collections import defaultdict
@@ -248,6 +249,11 @@ class Mapper:
                     reorder_files_mapping.append(
                         mobase.Mapping(str(file), str(new_mapping_file), False)
                     )
+                    new_relative_path = new_mapping_file.relative_to(self.data_path)
+                    new_relative_path_str = str(new_relative_path).replace(
+                        os.sep, "/"
+                    )  # 统一路径分隔符
+                    self.manifest[new_relative_path_str] = os.path.getsize(file)
         self.excluded_manifest_files.update(excluded_manifest_files)
         logger.info(f"reordered files: {len(reorder_files_mapping)}")
         return reorder_files_mapping
@@ -255,15 +261,32 @@ class Mapper:
     @LogTimer("reordering trinkets rarity files")
     def reorder_trinkets_rarity_files(self):
         trinket_pattern = "trinkets/*rarities.trinkets.json"
+        trinkets_path = self.data_path / "trinkets"
         rarity_files: list[Path] = []
 
         for mod_name in self.mod_names:
             rarity_files += list((self.mod_path / mod_name).glob(trinket_pattern))
-        return trinket_rarity_merge(rarity_files, self.data_path / "trinkets")
+        sorted_order = trinket_rarity_merge(rarity_files, trinkets_path)
+        result: list[mobase.Mapping] = []
+        for index, file in enumerate(sorted_order):
+            new_mapping_file = trinkets_path / (f"999{index:03d}" + file.name)
+            result.append(
+                mobase.Mapping(
+                    str(file.absolute()),
+                    str(new_mapping_file),
+                    False,
+                )
+            )
+            relative_path = f"trinkets/{file.name}"
+            new_relative_path = f"trinkets/999{index:03d}{file.name}"
+            new_relative_path_str = new_relative_path.replace(os.sep, "/")
+            self.excluded_manifest_files.add(str(relative_path))
+            self.manifest[new_relative_path_str] = os.path.getsize(file)
+            logger.debug(f"reorder trinket rarity file: {file} -> {new_mapping_file}")
+        return result
 
     @LogTimer("mapping")
     def mapping(self):
-        self.manifest = {}
         mappings: list[mobase.Mapping] = []
         xml_path = self.overwrite_path / "project.xml"
         shutil.copyfile(ASSETS_PATH / "default_project.xml", xml_path)
@@ -273,14 +296,16 @@ class Mapper:
         mappings += self.preload_static_resource()
 
         # 扫描所有 MOD 文件,任何要生成的文件需要在扫描之前生成,修改modfiles.txt的需要在扫描之后修改
-        manifest = self.build_manifest_from_layered_cache()
+        self.manifest: dict[str, int] = self.build_manifest_from_layered_cache()
 
         mappings += self.reorder_files()
 
         mappings += self.reorder_trinkets_rarity_files()
 
         manifest = {
-            k: v for k, v in manifest.items() if k not in self.excluded_manifest_files
+            k: v
+            for k, v in self.manifest.items()
+            if k not in self.excluded_manifest_files
         }
         self.to_modfiles(manifest)
         return mappings

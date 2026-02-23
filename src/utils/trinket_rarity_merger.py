@@ -2,14 +2,12 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-import mobase
 from charset_normalizer import from_path
 
 from .logger import logger
 
 
 def trinket_rarity_merge(files: list[Path], trinkets_path: Path):
-    result: list[mobase.Mapping] = []
     base_rarity = {
         "darkest_dungeon",
         "trophy",
@@ -84,13 +82,4 @@ def trinket_rarity_merge(files: list[Path], trinkets_path: Path):
     if not len(sorted_order) == len(files):
         # 如果存在循环依赖，则无法完成拓扑排序
         raise ValueError("稀有度存在循环依赖，无法完成拓扑排序")
-
-    for index, file in enumerate(sorted_order):
-        result.append(
-            mobase.Mapping(
-                str(file.absolute()),
-                str(trinkets_path / (f"999{index:03d}" + file.name)),
-                False,
-            )
-        )
-    return result
+    return sorted_order
