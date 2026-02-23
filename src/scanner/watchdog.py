@@ -35,12 +35,13 @@ class ModFileEventHandler(FileSystemEventHandler):
         # 获取相对于 base_path 的路径字符串
         # +1 是为了去掉路径分隔符 (例如 / 或 \)
         rel_str: str = file_path_str[len(self.base_path_str) :].lstrip(os.sep)
+        rel_str = rel_str.replace(os.sep, "/")  # 统一路径分隔符
 
         if self.is_overwrite:
             return "_overwrite", rel_str
         else:
             # 拆分第一级目录作为 mod_name
-            parts: list[str] = rel_str.split(os.sep, 1)
+            parts: list[str] = rel_str.split("/", 1)
             if len(parts) < 2:
                 return None, None  # 只是 Mod 根目录下的文件或目录，忽略
 
@@ -80,7 +81,7 @@ class ModFileEventHandler(FileSystemEventHandler):
                     if (
                         mod_name
                         and rel_path
-                        and rel_path.split(os.sep)[0] in VALID_DIR_NAMES
+                        and rel_path.split("/")[0] in VALID_DIR_NAMES
                     ):
                         if mod_name not in self.scanner.manifest_cache:
                             self.scanner.manifest_cache[mod_name] = {}

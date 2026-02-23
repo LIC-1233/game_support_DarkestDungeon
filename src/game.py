@@ -241,7 +241,7 @@ class Mapper:
                 regex_files = list((self.mod_path / mod_name).glob(regex))
                 for file in regex_files:
                     relative_path = file.relative_to(self.mod_path / mod_name)
-                    excluded_manifest_files.add(str(relative_path))
+                    excluded_manifest_files.add(str(relative_path).replace(os.sep, "/"))
                     mapping_file = self.data_path / relative_path
                     new_mapping_file = mapping_file.parent / (
                         f"999{index:03d}" + file.name
