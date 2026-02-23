@@ -33,9 +33,9 @@ class IndentFilter(logging.Filter):
 
 
 # --- 配置日志系统 ---
-handler = logging.FileHandler("logs/darkestdungeon.log", "w", "utf-8")
+handler_main = logging.FileHandler("logs/darkestdungeon.log", "w", "utf-8")
 # 在 Formatter 中加入 %(indent)s
-handler.setFormatter(
+handler_main.setFormatter(
     logging.Formatter("%(asctime)s [%(levelname)1.1s]: %(indent)s%(message)s")
 )
 
@@ -43,14 +43,31 @@ logger = logging.getLogger("darkestdungeon")
 logger.setLevel(logging.INFO)
 # 添加 Filter
 logger.addFilter(IndentFilter())
-logger.addHandler(handler)
+logger.addHandler(handler_main)
+
+
+# Watchdog 日志器，专门记录监控相关的日志，与主日志分开，方便分析和排查问题
+handler_watchdog = logging.FileHandler("logs/darkestdungeon_watchdog.log", "w", "utf-8")
+# 在 Formatter 中加入 %(indent)s
+handler_watchdog.setFormatter(
+    logging.Formatter("%(asctime)s [%(levelname)1.1s]: %(indent)s%(message)s")
+)
+
+logger_w = logging.getLogger("darkestdungeon_watchdog")
+logger_w.setLevel(logging.INFO)
+# 添加 Filter
+logger_w.addFilter(IndentFilter())
+logger_w.addHandler(handler_watchdog)
 
 
 def set_debug_level(debug_enabled: bool):
     """根据配置设置日志级别"""
     level = logging.DEBUG if debug_enabled else logging.INFO
     logger.setLevel(level)
+    logger_w.setLevel(level)
     for handler in logger.handlers:
+        handler.setLevel(level)
+    for handler in logger_w.handlers:
         handler.setLevel(level)
 
 

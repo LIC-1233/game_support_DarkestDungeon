@@ -5,7 +5,7 @@ from typing import Literal
 from watchdog.events import FileSystemEventHandler
 
 from ..config import VALID_DIR_NAMES
-from ..utils.logger import logger
+from ..utils.logger import logger_w
 from .scanner import ModFileScanner
 
 
@@ -64,7 +64,7 @@ class ModFileEventHandler(FileSystemEventHandler):
                 ):
                     # 使用 pop 安全删除，防止并发导致的 key error
                     self.scanner.manifest_cache[mod_name].pop(rel_path)
-                    logger.debug(f"[Watchdog] Removed: {mod_name} -> {rel_path}")
+                    logger_w.debug(f"[Watchdog] Removed: {mod_name} -> {rel_path}")
 
             # 2. 处理新增 (Created, Modified 或 Moved_to)
             target_path_str = dest_path if dest_path else src_path
@@ -89,7 +89,7 @@ class ModFileEventHandler(FileSystemEventHandler):
                             # 获取大小
                             size: int = os.stat(target_path_str).st_size
                             self.scanner.manifest_cache[mod_name][rel_path] = size
-                            logger.debug(
+                            logger_w.debug(
                                 f"[Watchdog] Added/Updated: {mod_name} -> {rel_path}"
                             )
                         except OSError:

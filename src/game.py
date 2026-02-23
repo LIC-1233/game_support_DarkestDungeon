@@ -180,27 +180,26 @@ class Mapper:
                 file.unlink()
 
         for source in SAME_TO_MERGE_JSON:
-            same_file_count = 0
-            relative_path_file: dict[Path, list[Path]] = defaultdict(list)
+            with LogTimer(f"merging same file json: {source.regex}"):
+                same_file_count = 0
+                relative_path_file: dict[Path, list[Path]] = defaultdict(list)
 
-            # 收集所有 MOD 中相同路径的文件
-            for mod_name in self.mod_names:
-                for file in (self.mod_path / mod_name).glob(source.regex):
-                    relative_path_file[
-                        file.relative_to(self.mod_path / mod_name)
-                    ].append(file)
+                # 收集所有 MOD 中相同路径的文件
+                for mod_name in self.mod_names:
+                    for file in (self.mod_path / mod_name).glob(source.regex):
+                        relative_path_file[
+                            file.relative_to(self.mod_path / mod_name)
+                        ].append(file)
 
-            # 对于每个相同路径的文件，进行合并
-            for relative_path, files in relative_path_file.items():
-                if len(files) > 1:
-                    same_file_count += 1
-                    result = self.json_merger.smerge_jsons(files, source.identifier)
-                    merged_file = self.overwrite_path / relative_path
-                    merged_file.parent.mkdir(parents=True, exist_ok=True)
-                    with open(merged_file, "w+", encoding="utf-8") as f:
-                        f.write(json.dumps(result, ensure_ascii=False))
-
-            logger.debug(f"merged same file json: {source}: {same_file_count}")
+                # 对于每个相同路径的文件，进行合并
+                for relative_path, files in relative_path_file.items():
+                    if len(files) > 1:
+                        same_file_count += 1
+                        result = self.json_merger.smerge_jsons(files, source.identifier)
+                        merged_file = self.overwrite_path / relative_path
+                        merged_file.parent.mkdir(parents=True, exist_ok=True)
+                        with open(merged_file, "w+", encoding="utf-8") as f:
+                            f.write(json.dumps(result, ensure_ascii=False))
 
     @LogTimer("merging same file darkest")
     def merge_same_file_darkest(self) -> None:
