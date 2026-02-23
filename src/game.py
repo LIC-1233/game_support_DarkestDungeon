@@ -124,11 +124,11 @@ class Mapper:
         self.overwrite_path = game.overwrite_path
         self.mod_path = game.mod_path
         self.data_path = Path(game.dataDirectory().absolutePath())
-        self.excluded_manifest_files: set[Path] = set()
+        self.excluded_manifest_files: set[str] = set()
         return
 
     @LogTimer("Generating modfiles.txt from cache")
-    def build_manifest_from_layered_cache(self) -> dict[Path, int]:
+    def build_manifest_from_layered_cache(self) -> dict[str, int]:
         final_manifest = {}
 
         # 1. 按照优先级顺序，合并 Active Mods
@@ -150,7 +150,7 @@ class Mapper:
 
         return final_manifest
 
-    def to_modfiles(self, manifest: dict[Path, int]):
+    def to_modfiles(self, manifest: dict[str, int]):
         with open(self.overwrite_path / "modfiles.txt", "w+", encoding="utf-8") as f:
             for relative_path, size in manifest.items():
                 f.write(f"{relative_path} {size}\n")
@@ -234,13 +234,13 @@ class Mapper:
     @LogTimer("reordering files")
     def reorder_files(self):
         reorder_files_mapping: list[mobase.Mapping] = []
-        excluded_manifest_files: set[Path] = set()
+        excluded_manifest_files: set[str] = set()
         for regex in REORDER_FILES:
             for index, mod_name in enumerate(self.mod_names):
                 regex_files = list((self.mod_path / mod_name).glob(regex))
                 for file in regex_files:
                     relative_path = file.relative_to(self.mod_path / mod_name)
-                    excluded_manifest_files.add(relative_path)
+                    excluded_manifest_files.add(str(relative_path))
                     mapping_file = self.data_path / relative_path
                     new_mapping_file = mapping_file.parent / (
                         f"999{index:03d}" + file.name
