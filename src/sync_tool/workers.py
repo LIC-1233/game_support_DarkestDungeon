@@ -70,7 +70,7 @@ class SyncWorker(QThread):
                 logger.error(f"处理任务 {task.mo_info.name} 时发生错误: {e}")
                 self.error_occurred.emit(f"任务出错 [{task.mo_info.name}]: {str(e)}")
 
-        if not self._is_cancelled:
+        if not self._check_cancel():
             self.progress_total.emit(total_folders, total_folders)
             self.status_msg.emit("同步完成")
             self.finished_all.emit()
