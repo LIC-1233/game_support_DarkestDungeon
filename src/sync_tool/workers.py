@@ -53,90 +53,6 @@ class SyncWorker(QThread):
         self.tasks = tasks
         self._is_cancelled = False
 
-    def _handle_outdated_sync(self, task: ModSyncInfo2) -> SyncStatus | None:
-        """
-        处理 OUTDATED 状态的同步逻辑。
-        不进行全量文件同步，只迁移关键元数据文件和配置。
-
-        Args:
-            task: 包含同步信息的任务对象
-
-        Returns:
-            成功时返回新状态 (SYNCED/UPDATEABLE)，失败时返回 None
-        """
-
-        # 获取源路径和目标路径
-        dst = task.mo_info.path
-        mod_name = task.mo_info.name
-
-        self.status_msg.emit(f"正在升级结构: {mod_name}")
-        # 1. 获取现有 Mod 接口 (不需要创建新 Mod)
-        if not dst.exists():
-            raise RuntimeError(f"无法找到 Mod: {mod_name}")
-
-        # 2. 复制关键文件 (xml, icon) 并重命名
-        # 只有源文件存在时才复制
-        copy_configs = [
-            ("project.xml", LEGACY_XML_PATTERN),
-            ("preview_icon.png", LEGACY_ICON_PATTERN),
-            ("modfiles.txt", "modfiles.txt"),
-        ]
-
-        for src_key, pattern in copy_configs:
-            target_path = dst / (src_key + ".mohidden")
-            source_to_copy = None
-
-            # 查找优先级: 1. 本地旧文件/现有文件 -> 2. 源文件
-            if task.source_info and (src_path := task.source_info.path).exists():
-                p = src_path / src_key
-                if p.exists():
-                    source_to_copy = p
-
-            matches = sorted(dst.glob(pattern))
-            if matches:
-                source_to_copy = matches[0]
-
-            if source_to_copy:
-                shutil.copy2(source_to_copy, target_path)
-
-        shutil.rmtree(dst / "project_file", ignore_errors=True)
-        shutil.rmtree(dst / "preview_file", ignore_errors=True)
-
-        # 4. 写入新的 Plugin Settings (记录 ID 等)
-        isworkshop = task.mo_info.legacy_isworkshop
-        assert isworkshop is not None
-        id_val = task.mo_info.legacy_id
-        timeupdated = task.mo_info.timeupdated or 0
-        source_path_prefix = "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
-        if task.source_info:
-            source_path_str = source_path_prefix + task.source_info.path.name
-        else:
-            source_path_str = None
-
-        # 5. 更新 task 的 mo_info 信息并自动保存
-        task.mo_info.id = id_val
-        task.mo_info.isworkshop = isworkshop
-        task.mo_info.timeupdated = timeupdated
-        task.mo_info.source_path = Path(source_path_str) if source_path_str else None
-        task.mo_info.icon = dst / "preview_icon.png.mohidden"
-
-        # [关键] 发送信号给主线程保存，而不是在这里直接调用 save_to_plugin_settings
-        # 注意：mod_name 必须传过去，因为 mo_info.name 可能在某些极端情况下未更新
-        self.request_save_settings.emit(mod_name, task.mo_info)
-
-        # 6. 确定最终状态
-        if (
-            task.source_info
-            and task.source_info.timeupdated
-            and task.source_info.timeupdated > timeupdated
-        ):
-            result_status = SyncStatus.UPDATEABLE
-        else:
-            result_status = SyncStatus.SYNCED
-
-        self.status_msg.emit(f"升级完成: {mod_name}")
-        return result_status
-
     def _perform_file_copy(self, src: Path, dst: Path) -> bool:
         """
         执行从源路径到目标路径的文件复制操作。
@@ -272,15 +188,90 @@ class SyncWorker(QThread):
 
         logger.info(f"任务完成: {task.mo_info.name}")
 
-    def _process_outdated_task(self, task: ModSyncInfo2):
-        """专门处理 OUTDATED 状态的任务"""
-        result_status = self._handle_outdated_sync(task)
-        if result_status is not None:
-            task.mo_info.sync_status = result_status
-            # 获取接口用于保存
-            self.request_save_settings.emit(task.mo_info.name, task.mo_info)
+    def _process_outdated_task(self, task: ModSyncInfo2) -> None:
+        """
+        处理 OUTDATED 状态的同步逻辑。
+        不进行全量文件同步，只迁移关键元数据文件和配置。
+
+        Args:
+            task: 包含同步信息的任务对象
+
+        Returns:
+            成功时返回新状态 (SYNCED/UPDATEABLE)，失败时返回 None
+        """
+
+        # 获取源路径和目标路径
+        dst = task.mo_info.path
+        mod_name = task.mo_info.name
+
+        self.status_msg.emit(f"正在升级结构: {mod_name}")
+        # 1. 获取现有 Mod 接口 (不需要创建新 Mod)
+        if not dst.exists():
+            raise RuntimeError(f"无法找到 Mod: {mod_name}")
+
+        # 2. 复制关键文件 (xml, icon) 并重命名
+        # 只有源文件存在时才复制
+        copy_configs = [
+            ("project.xml", LEGACY_XML_PATTERN),
+            ("preview_icon.png", LEGACY_ICON_PATTERN),
+            ("modfiles.txt", "modfiles.txt"),
+        ]
+
+        for src_key, pattern in copy_configs:
+            target_path = dst / (src_key + ".mohidden")
+            source_to_copy = None
+
+            # 查找优先级: 1. 本地旧文件/现有文件 -> 2. 源文件
+            if task.source_info and (src_path := task.source_info.path).exists():
+                p = src_path / src_key
+                if p.exists():
+                    source_to_copy = p
+
+            matches = sorted(dst.glob(pattern))
+            if matches:
+                source_to_copy = matches[0]
+
+            if source_to_copy:
+                shutil.copy2(source_to_copy, target_path)
+
+        shutil.rmtree(dst / "project_file", ignore_errors=True)
+        shutil.rmtree(dst / "preview_file", ignore_errors=True)
+
+        # 4. 写入新的 Plugin Settings (记录 ID 等)
+        isworkshop = task.mo_info.legacy_isworkshop
+        assert isworkshop is not None
+        id_val = task.mo_info.legacy_id
+        timeupdated = task.mo_info.timeupdated or 0
+        source_path_prefix = "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
+        if task.source_info:
+            source_path_str = source_path_prefix + task.source_info.path.name
         else:
-            raise RuntimeError("升级旧版 Mod 结构失败")
+            source_path_str = None
+
+        # 5. 更新 task 的 mo_info 信息并自动保存
+        task.mo_info.id = id_val
+        task.mo_info.isworkshop = isworkshop
+        task.mo_info.timeupdated = timeupdated
+        task.mo_info.source_path = Path(source_path_str) if source_path_str else None
+        task.mo_info.icon = dst / "preview_icon.png.mohidden"
+
+        # 6. 确定最终状态
+        if (
+            task.source_info
+            and task.source_info.timeupdated
+            and task.source_info.timeupdated > timeupdated
+        ):
+            result_status = SyncStatus.UPDATEABLE
+        else:
+            result_status = SyncStatus.SYNCED
+
+        task.mo_info.sync_status = result_status
+
+        # [关键] 发送信号给主线程保存，而不是在这里直接调用 save_to_plugin_settings
+        # 注意：mod_name 必须传过去，因为 mo_info.name 可能在某些极端情况下未更新
+        self.request_save_settings.emit(mod_name, task.mo_info)
+
+        self.status_msg.emit(f"升级完成: {mod_name}")
 
     def _prepare_mod_interface(self, task: ModSyncInfo2) -> tuple[str, Path]:
         """根据状态决定是更新现有 Mod 还是创建新 Mod"""
