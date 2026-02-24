@@ -9,6 +9,7 @@ from ..config import (
 from ..game import DarkestDungeonGame
 from ..utils.instance_manager import Registry, managed
 from ..utils.logger import logger
+from .constants import PLUGIN_NAME
 from .logic import SyncManager
 from .ui import SyncUI
 
@@ -28,7 +29,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
         return True
 
     def name(self):
-        return "Darkest Dungeon Mod Sync Tool"
+        return PLUGIN_NAME
 
     def author(self):
         return "LIC"

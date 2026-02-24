@@ -24,6 +24,7 @@ from ..config import (
     SYNC_TOOL_WINDOW_TITLE_STYLE,
 )
 from ..utils.logger import logger
+from .constants import PLUGIN_NAME
 from .data_types import ModSyncInfo2, PostLoadAction, SyncStatus
 from .dialogs import SyncProgressDialog
 from .models import SyncTableModel
@@ -34,12 +35,9 @@ from .workers import DataLoader
 # TODO: 目前 SyncUI 直接持有 SyncManager 和 DataLoader 的引用，后续可以考虑引入一个更清晰的 Controller 层来管理它们之间的交互，进一步解耦 UI 和业务逻辑。
 # TODO: 后续可以添加更多用户交互功能，比如右键菜单、批量操作、过滤搜索、Tooltips等等，目前先把核心功能做稳。
 class SyncUI(QWidget):
-    def __init__(
-        self, organizer: mobase.IOrganizer, plugin_name: str, manager, parent=None
-    ):
+    def __init__(self, organizer: mobase.IOrganizer, manager, parent=None):
         super().__init__(parent=parent)
         self._organizer = organizer
-        self.plugin_name = plugin_name
         self._manager = manager
         self.setWindowTitle("DD Mod Sync Tool")  # 标题简洁一点
         self.resize(1200, 700)  # 稍微大一点
@@ -72,10 +70,8 @@ class SyncUI(QWidget):
         self.chk_auto_update.setCursor(Qt.CursorShape.PointingHandCursor)
 
         # 3. 读取 MO2 当前设置并初始化状态
-        init_sync = self._organizer.pluginSetting(self.plugin_name, "auto_sync_enabled")
-        init_update = self._organizer.pluginSetting(
-            self.plugin_name, "auto_update_enabled"
-        )
+        init_sync = self._organizer.pluginSetting(PLUGIN_NAME, "auto_sync_enabled")
+        init_update = self._organizer.pluginSetting(PLUGIN_NAME, "auto_update_enabled")
 
         self.chk_auto_sync.setChecked(bool(init_sync))
         self.chk_auto_update.setChecked(bool(init_update))
@@ -334,7 +330,7 @@ class SyncUI(QWidget):
             return
 
         dlg = SyncProgressDialog(self._manager, self._organizer, self)
-        dlg.start_sync(tasks, self._organizer, self.plugin_name)
+        dlg.start_sync(tasks, self._organizer)
 
         if dlg.exec() == QDialog.DialogCode.Accepted:
             # 批量完成后全表刷新 UI
@@ -349,13 +345,11 @@ class SyncUI(QWidget):
 
     def _on_auto_sync_toggled(self, checked: bool):
         """当自动同步勾选框状态改变时触发"""
-        self._organizer.setPluginSetting(self.plugin_name, "auto_sync_enabled", checked)
+        self._organizer.setPluginSetting(PLUGIN_NAME, "auto_sync_enabled", checked)
 
     def _on_auto_update_toggled(self, checked: bool):
         """当自动更新勾选框状态改变时触发"""
-        self._organizer.setPluginSetting(
-            self.plugin_name, "auto_update_enabled", checked
-        )
+        self._organizer.setPluginSetting(PLUGIN_NAME, "auto_update_enabled", checked)
 
     def on_sync_clicked(self, row_index: int):
         """处理同步按钮点击事件"""
@@ -369,7 +363,7 @@ class SyncUI(QWidget):
 
         # 创建并显示进度弹窗
         dlg = SyncProgressDialog(self._manager, self._organizer, self)
-        dlg.start_sync(tasks, self._organizer, self.plugin_name)
+        dlg.start_sync(tasks, self._organizer)
         # dlg.exec() 会阻塞直到窗口关闭
         if dlg.exec() == QDialog.DialogCode.Accepted:
             # 同步成功后，刷新该行模型

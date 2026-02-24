@@ -6,33 +6,29 @@ from typing import Any
 import mobase
 from PyQt6.QtGui import QPixmap
 
-from .constants import TOKEN_LOCAL, TOKEN_WORKSHOP
+from .constants import PLUGIN_NAME, TOKEN_LOCAL, TOKEN_WORKSHOP
 
 
-def _get_str_setting(
-    mod_interface: mobase.IModInterface, plugin_name: str, key: str
-) -> str | None:
+def _get_str_setting(mod_interface: mobase.IModInterface, key: str) -> str | None:
     """获取字符串类型的插件设置"""
-    raw = mod_interface.pluginSetting(plugin_name, key)
+    raw = mod_interface.pluginSetting(PLUGIN_NAME, key)
     return str(raw) if raw is not None else None
 
 
-def _get_int_setting(
-    mod_interface: mobase.IModInterface, plugin_name: str, key: str
-) -> int | None:
+def _get_int_setting(mod_interface: mobase.IModInterface, key: str) -> int | None:
     """获取整数类型的插件设置"""
-    raw = mod_interface.pluginSetting(plugin_name, key)
+    raw = mod_interface.pluginSetting(PLUGIN_NAME, key)
     return int(str(raw)) if raw is not None else None
 
 
 def _get_bool_setting(
-    mod_interface: mobase.IModInterface, plugin_name: str, key: str, default: bool
+    mod_interface: mobase.IModInterface, key: str, default: bool
 ) -> bool:
     """获取布尔类型的插件设置
 
     处理可能返回的字符串 "True"/"False" 情况
     """
-    raw = mod_interface.pluginSetting(plugin_name, key)
+    raw = mod_interface.pluginSetting(PLUGIN_NAME, key)
     if raw is None:
         return default
     # 处理字符串形式的布尔值
@@ -42,13 +38,13 @@ def _get_bool_setting(
 
 
 def _get_optional_bool_setting(
-    mod_interface: mobase.IModInterface, plugin_name: str, key: str
+    mod_interface: mobase.IModInterface, key: str
 ) -> bool | None:
     """获取可选的布尔类型插件设置
 
     处理可能返回的字符串 "True"/"False" 情况
     """
-    raw = mod_interface.pluginSetting(plugin_name, key)
+    raw = mod_interface.pluginSetting(PLUGIN_NAME, key)
     if raw is None:
         return None
     if isinstance(raw, str):
@@ -109,7 +105,6 @@ class MoModInfo:
     def from_plugin_settings(
         cls,
         mod_interface: mobase.IModInterface,
-        plugin_name: str,
         workshop_path: str,
         local_mods_path: str,
     ) -> "MoModInfo":
@@ -117,7 +112,6 @@ class MoModInfo:
 
         Args:
             mod_interface: MO2插件接口对象
-            plugin_name: 插件名称
             mod_path: 模组路径
             mod_name: 模组名称
 
@@ -125,9 +119,9 @@ class MoModInfo:
             MoModInfo 实例
         """
         # 加载配置设置
-        plugin_id = _get_str_setting(mod_interface, plugin_name, cls._CONFIG_KEY_ID)
+        plugin_id = _get_str_setting(mod_interface, cls._CONFIG_KEY_ID)
         plugin_source_path = _get_str_setting(
-            mod_interface, plugin_name, cls._CONFIG_KEY_SOURCE_PATH
+            mod_interface, cls._CONFIG_KEY_SOURCE_PATH
         )
         if plugin_source_path:
             if TOKEN_WORKSHOP in plugin_source_path and workshop_path:
@@ -140,17 +134,15 @@ class MoModInfo:
                 )
 
         plugin_timeupdated = _get_int_setting(
-            mod_interface, plugin_name, cls._CONFIG_KEY_TIMEUPDATED
+            mod_interface, cls._CONFIG_KEY_TIMEUPDATED
         )
         plugin_isworkshop = _get_optional_bool_setting(
-            mod_interface, plugin_name, cls._CONFIG_KEY_ISWORKSHOP
+            mod_interface, cls._CONFIG_KEY_ISWORKSHOP
         )
 
         # 读取同步状态
         plugin_sync_status: SyncStatus = SyncStatus.SYNCED
-        status_str = _get_str_setting(
-            mod_interface, plugin_name, cls._CONFIG_KEY_SYNC_STATUS
-        )
+        status_str = _get_str_setting(mod_interface, cls._CONFIG_KEY_SYNC_STATUS)
         if status_str:
             try:
                 plugin_sync_status = SyncStatus[status_str]
@@ -167,37 +159,34 @@ class MoModInfo:
             sync_status=plugin_sync_status,
         )
 
-    def save_to_plugin_settings(
-        self, mod_interface: mobase.IModInterface, plugin_name: str
-    ) -> None:
+    def save_to_plugin_settings(self, mod_interface: mobase.IModInterface) -> None:
         """将当前实例保存到MO2插件设置
 
         Args:
             mod_interface: MO2插件接口对象
-            plugin_name: 插件名称
         """
         # 保存各个配置项
         if self.id is not None:
-            mod_interface.setPluginSetting(plugin_name, self._CONFIG_KEY_ID, self.id)
+            mod_interface.setPluginSetting(PLUGIN_NAME, self._CONFIG_KEY_ID, self.id)
 
         if self.source_path is not None:
             mod_interface.setPluginSetting(
-                plugin_name, self._CONFIG_KEY_SOURCE_PATH, str(self.source_path)
+                PLUGIN_NAME, self._CONFIG_KEY_SOURCE_PATH, str(self.source_path)
             )
 
         if self.timeupdated is not None:
             mod_interface.setPluginSetting(
-                plugin_name, self._CONFIG_KEY_TIMEUPDATED, self.timeupdated
+                PLUGIN_NAME, self._CONFIG_KEY_TIMEUPDATED, self.timeupdated
             )
 
         if self.isworkshop is not None:
             mod_interface.setPluginSetting(
-                plugin_name, self._CONFIG_KEY_ISWORKSHOP, self.isworkshop
+                PLUGIN_NAME, self._CONFIG_KEY_ISWORKSHOP, self.isworkshop
             )
 
         if self.sync_status is not None:
             mod_interface.setPluginSetting(
-                plugin_name, self._CONFIG_KEY_SYNC_STATUS, self.sync_status.name
+                PLUGIN_NAME, self._CONFIG_KEY_SYNC_STATUS, self.sync_status.name
             )
 
 

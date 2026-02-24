@@ -43,7 +43,6 @@ class SyncWorker(QThread):
     def __init__(
         self,
         tasks: list[ModSyncInfo2],
-        plugin_name: str,
         manager: SyncManager,
     ):
         """
@@ -53,7 +52,6 @@ class SyncWorker(QThread):
         """
         super().__init__()
         self.tasks = tasks
-        self._plugin_name = plugin_name
         self._manager = manager
         self._is_cancelled = False
 

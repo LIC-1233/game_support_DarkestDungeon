@@ -62,10 +62,8 @@ class SyncProgressDialog(QDialog):
         self.worker: SyncWorker | None = None
         self.btn_cancel.clicked.connect(self.on_cancel)
 
-    def start_sync(
-        self, tasks: list[ModSyncInfo2], organizer: mobase.IOrganizer, plugin_name: str
-    ):
-        self.worker = SyncWorker(tasks, plugin_name, self._manager)
+    def start_sync(self, tasks: list[ModSyncInfo2], organizer: mobase.IOrganizer):
+        self.worker = SyncWorker(tasks, self._manager)
         self.worker.request_create_mod.connect(
             self.on_request_create_mod,
             type=Qt.ConnectionType.BlockingQueuedConnection,  # type: ignore
@@ -140,13 +138,11 @@ class SyncProgressDialog(QDialog):
             mod_interface = self._organizer.modList().getMod(mod_name)
             if mod_interface:
                 # 调用 MoModInfo 自己的方法，因为现在我们在主线程，这是安全的
-                mo_info.save_to_plugin_settings(
-                    mod_interface, self._manager.plugin_name
-                )
+                mo_info.save_to_plugin_settings(mod_interface)
                 logger.info(f"设置已保存到 Mod: {mod_interface.name()}")
             else:
                 # 这种情况可能发生，如果 mod 刚刚被删除了
-                logger.warning(f"无法找到 Mod 来保存设置: {mod_interface.name()}")
+                logger.warning(f"无法找到 Mod 来保存设置: {mod_name}")
                 pass
         except Exception as e:
             # 记录日志，不要弹窗打断流程

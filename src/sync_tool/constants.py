@@ -9,3 +9,6 @@ LEGACY_ICON_PATTERN = "preview_file/*.png"
 
 # Default values
 DEFAULT_MOD_NAME = "Unnamed_Mod"
+
+# 插件名
+PLUGIN_NAME = "Darkest Dungeon Mod Sync Tool"

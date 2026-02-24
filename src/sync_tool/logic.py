@@ -39,9 +39,8 @@ class IdGenerator:
 
 
 class SyncManager:
-    def __init__(self, organizer: mobase.IOrganizer, plugin_name: str, game_path: Path):
+    def __init__(self, organizer: mobase.IOrganizer, game_path: Path):
         self._organizer = organizer
-        self.plugin_name = plugin_name
         self.game_path = game_path
         self.mods_root = Path(self._organizer.modsPath())
         self.local_mods_path = self.game_path / "mods"
@@ -114,7 +113,6 @@ class SyncManager:
             # 直接从插件设置创建MoModInfo实例
             mo_mod_info = MoModInfo.from_plugin_settings(
                 mod_interface,
-                self.plugin_name,
                 str(self.workshop_path) if self.workshop_path else "",
                 str(self.local_mods_path),
             )
