@@ -8,7 +8,6 @@ from PyQt6.QtGui import QImage
 from ..utils.logger import logger
 from .constants import (
     LEGACY_ICON_PATTERN,
-    LEGACY_MANIFEST_PATTERN,
     LEGACY_XML_PATTERN,
 )
 from .data_types import ModSyncInfo2, MoModInfo, SyncStatus
@@ -78,69 +77,31 @@ class SyncWorker(QThread):
 
         # 2. 复制关键文件 (xml, icon) 并重命名
         # 只有源文件存在时才复制
-        source_xml = source_icon = source_modfiles = None
-        if task.source_info and task.source_info.path.exists():
-            source_path = task.source_info.path
-            source_files = {
-                name: (source_path / name)
-                for name in [
-                    "project.xml",
-                    "preview_icon.png",
-                    "modfiles.txt",
-                ]
-                if (source_path / name).exists()
-            }
+        copy_configs = [
+            ("project.xml", LEGACY_XML_PATTERN),
+            ("preview_icon.png", LEGACY_ICON_PATTERN),
+            ("modfiles.txt", "modfiles.txt"),
+        ]
 
-            source_xml = source_files.get("project.xml")
-            source_icon = source_files.get("preview_icon.png")
-            source_modfiles = source_files.get("modfiles.txt")
+        for src_key, pattern in copy_configs:
+            target_path = dst / (src_key + ".mohidden")
+            source_to_copy = None
 
-        mod_path = dst
+            # 查找优先级: 1. 本地旧文件/现有文件 -> 2. 源文件
+            if task.source_info and (src_path := task.source_info.path).exists():
+                p = src_path / src_key
+                if p.exists():
+                    source_to_copy = p
 
-        legacy_xml_files = list(mod_path.glob(LEGACY_XML_PATTERN))
-        legacy_manifest_files = list(mod_path.glob(LEGACY_MANIFEST_PATTERN))
-        legacy_icon_files = list(mod_path.glob(LEGACY_ICON_PATTERN))
+            matches = sorted(dst.glob(pattern))
+            if matches:
+                source_to_copy = matches[0]
 
-        legacy_xml = None
-        legacy_manifest = None
-        legacy_icon = None
-        modfiles_txt = mod_path / "modfiles.txt"
+            if source_to_copy:
+                shutil.copy2(source_to_copy, target_path)
 
-        if legacy_xml_files:
-            # 选择最新的 xml 文件
-            legacy_xml = legacy_xml_files[0]
-        if legacy_manifest_files:
-            legacy_manifest = legacy_manifest_files[0]
-        if legacy_icon_files:
-            legacy_icon = legacy_icon_files[0]
-
-        if legacy_xml:
-            shutil.copy2(legacy_xml, dst / "project.xml.mohidden")
-        elif source_xml:
-            shutil.copy2(source_xml, dst / "project.xml.mohidden")
-        if legacy_icon:
-            shutil.copy2(legacy_icon, dst / "preview_icon.png.mohidden")
-        elif source_icon:
-            shutil.copy2(source_icon, dst / "preview_icon.png.mohidden")
-        if modfiles_txt.exists():
-            shutil.copy2(modfiles_txt, dst / "modfiles.txt.mohidden")
-        elif source_modfiles:
-            shutil.copy2(source_modfiles, dst / "modfiles.txt.mohidden")
-
-        # 3. 删除旧的文件
-        for file in [legacy_xml, legacy_manifest, legacy_icon]:
-            try:
-                if file and file.exists():
-                    file.unlink()
-            except OSError as e:
-                raise RuntimeError(f"无法删除文件 {file}: {e}")
-
-        for folder in [dst / "project_file", dst / "preview_file"]:
-            if folder and folder.exists():
-                try:
-                    folder.rmdir()
-                except OSError as e:
-                    raise RuntimeError(f"无法删除文件夹 {folder}: {e}")
+        shutil.rmtree(dst / "project_file", ignore_errors=True)
+        shutil.rmtree(dst / "preview_file", ignore_errors=True)
 
         # 4. 写入新的 Plugin Settings (记录 ID 等)
         isworkshop = task.mo_info.legacy_isworkshop
