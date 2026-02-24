@@ -32,51 +32,32 @@ class Mapper:
         self.excluded_manifest_files: set[str] = set()
         return
 
-    @LogTimer("Generating modfiles.txt from cache")
-    def build_manifest_from_layered_cache(self) -> dict[str, int]:
-        final_manifest = {}
+    @LogTimer("mapping")
+    def mapping(self):
+        mappings: list[mobase.Mapping] = []
+        xml_path = self.overwrite_path / "project.xml"
+        shutil.copyfile(ASSETS_PATH / "default_project.xml", xml_path)
 
-        # 1. 按照优先级顺序，合并 Active Mods
-        # self.mod_names 已经是按优先级排序好的 (MO2 list priority)
-        # 注意：Python 字典 update 是后来的覆盖前面的，符合 MO2 覆盖逻辑
+        self.merge_same_file_json()
 
-        with self.scanner.manifest_lock:
-            # 遍历活跃 MOD 列表
-            for mod_name in self.mod_names:
-                # 直接从缓存字典取，无需任何路径计算
-                mod_files = self.scanner.manifest_cache.get(mod_name)
-                if mod_files:
-                    final_manifest.update(mod_files)
+        self.merge_same_file_darkest()
 
-            # 2. 最后合并 Overwrite (最高优先级)
-            overwrite_files = self.scanner.manifest_cache.get("_overwrite")
-            if overwrite_files:
-                final_manifest.update(overwrite_files)
+        mappings += self.preload_static_resource()
 
-        return final_manifest
+        # 扫描所有 MOD 文件,任何要生成的文件需要在扫描之前生成,修改modfiles.txt的需要在扫描之后修改
+        self.manifest: dict[str, int] = self.build_manifest_from_layered_cache()
 
-    def to_modfiles(self, manifest: dict[str, int]):
-        with open(self.overwrite_path / "modfiles.txt", "w+", encoding="utf-8") as f:
-            for relative_path, size in manifest.items():
-                f.write(f"{relative_path} {size}\n")
+        mappings += self.reorder_files()
 
-    @LogTimer("preloading static resource")
-    def preload_static_resource(self):
-        static_resource_mapping: list[mobase.Mapping] = []
-        relative_path_file: dict[Path, Path] = {}
-        for mod_name in self.mod_names:
-            for folder in STATIC_RESOURCE_FOLDER:
-                if (self.mod_path / mod_name / folder).exists():
-                    for file in (self.mod_path / mod_name / folder).glob("*"):
-                        relative_path = file.relative_to(self.mod_path / mod_name)
-                        relative_path_file[relative_path] = file
-        for relative_path, file in relative_path_file.items():
-            game_file = self.gamePath / relative_path
-            static_resource_mapping.append(
-                mobase.Mapping(str(file), str(game_file), False)
-            )
-        logger.info(f"preload static resource: {len(static_resource_mapping)}")
-        return static_resource_mapping
+        mappings += self.reorder_trinkets_rarity_files()
+
+        manifest = {
+            k: v
+            for k, v in self.manifest.items()
+            if k not in self.excluded_manifest_files
+        }
+        self.to_modfiles(manifest)
+        return mappings
 
     @LogTimer("merging same file json")
     def merge_same_file_json(self) -> None:
@@ -136,6 +117,47 @@ class Mapper:
 
         logger.info(f"merged same file darkest: {same_file_count}")
 
+    @LogTimer("preloading static resource")
+    def preload_static_resource(self):
+        static_resource_mapping: list[mobase.Mapping] = []
+        relative_path_file: dict[Path, Path] = {}
+        for mod_name in self.mod_names:
+            for folder in STATIC_RESOURCE_FOLDER:
+                if (self.mod_path / mod_name / folder).exists():
+                    for file in (self.mod_path / mod_name / folder).glob("*"):
+                        relative_path = file.relative_to(self.mod_path / mod_name)
+                        relative_path_file[relative_path] = file
+        for relative_path, file in relative_path_file.items():
+            game_file = self.gamePath / relative_path
+            static_resource_mapping.append(
+                mobase.Mapping(str(file), str(game_file), False)
+            )
+        logger.info(f"preload static resource: {len(static_resource_mapping)}")
+        return static_resource_mapping
+
+    @LogTimer("Generating modfiles.txt from cache")
+    def build_manifest_from_layered_cache(self) -> dict[str, int]:
+        final_manifest = {}
+
+        # 1. 按照优先级顺序，合并 Active Mods
+        # self.mod_names 已经是按优先级排序好的 (MO2 list priority)
+        # 注意：Python 字典 update 是后来的覆盖前面的，符合 MO2 覆盖逻辑
+
+        with self.scanner.manifest_lock:
+            # 遍历活跃 MOD 列表
+            for mod_name in self.mod_names:
+                # 直接从缓存字典取，无需任何路径计算
+                mod_files = self.scanner.manifest_cache.get(mod_name)
+                if mod_files:
+                    final_manifest.update(mod_files)
+
+            # 2. 最后合并 Overwrite (最高优先级)
+            overwrite_files = self.scanner.manifest_cache.get("_overwrite")
+            if overwrite_files:
+                final_manifest.update(overwrite_files)
+
+        return final_manifest
+
     @LogTimer("reordering files")
     def reorder_files(self):
         reorder_files_mapping: list[mobase.Mapping] = []
@@ -189,27 +211,7 @@ class Mapper:
             logger.debug(f"reorder trinket rarity file: {file} -> {new_mapping_file}")
         return result
 
-    @LogTimer("mapping")
-    def mapping(self):
-        mappings: list[mobase.Mapping] = []
-        xml_path = self.overwrite_path / "project.xml"
-        shutil.copyfile(ASSETS_PATH / "default_project.xml", xml_path)
-
-        self.merge_same_file_json()
-
-        mappings += self.preload_static_resource()
-
-        # 扫描所有 MOD 文件,任何要生成的文件需要在扫描之前生成,修改modfiles.txt的需要在扫描之后修改
-        self.manifest: dict[str, int] = self.build_manifest_from_layered_cache()
-
-        mappings += self.reorder_files()
-
-        mappings += self.reorder_trinkets_rarity_files()
-
-        manifest = {
-            k: v
-            for k, v in self.manifest.items()
-            if k not in self.excluded_manifest_files
-        }
-        self.to_modfiles(manifest)
-        return mappings
+    def to_modfiles(self, manifest: dict[str, int]):
+        with open(self.overwrite_path / "modfiles.txt", "w+", encoding="utf-8") as f:
+            for relative_path, size in manifest.items():
+                f.write(f"{relative_path} {size}\n")
