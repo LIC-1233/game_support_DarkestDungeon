@@ -140,7 +140,7 @@ class ModFileScanner:
     @LogTimer("file scan (OS)")
     def scan_os(self):
         # 临时缓存，避免频繁锁竞争，最后一次性 update
-        local_cache = defaultdict(dict)
+        local_cache = defaultdict(dict[str, int])
 
         # 1. 扫描 Overwrite (视为一个名为 "_overwrite" 的特殊 MOD)
         if self.overwrite_path.exists():
