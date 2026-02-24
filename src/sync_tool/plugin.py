@@ -22,9 +22,9 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
 
     def init(self, organizer):
         self._organizer = organizer
-        self._manager = SyncManager(organizer, self.name(), self.get_game_path())
+        self._manager = SyncManager(organizer, self.get_game_path())
         if self._widget is None:
-            self._widget = SyncUI(self._organizer, self.name(), self._manager)
+            self._widget = SyncUI(self._organizer, self._manager)
         logger.info("Darkest Dungeon Mod Sync Tool initialized")
         return True
 
