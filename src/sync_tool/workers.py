@@ -1,3 +1,4 @@
+import logging
 import shutil
 from pathlib import Path
 from time import time
@@ -6,13 +7,23 @@ from PyQt6.QtCore import QObject, QRunnable, QThread, pyqtSignal
 from PyQt6.QtGui import QImage
 
 from ..utils.dd_xml_parse import parse_project_xml
-from ..utils.logger import logger
+from ..utils.logger import IndentFilter, LogTimer
 from .constants import (
     LEGACY_ICON_PATTERN,
     LEGACY_XML_PATTERN,
 )
 from .data_types import ModSyncInfo2, MoModInfo, SyncStatus
 from .logic import SyncManager
+
+handler_worker = logging.FileHandler("logs/darkestdungeon_worker.log", "w", "utf-8")
+handler_worker.setFormatter(
+    logging.Formatter("%(asctime)s [%(levelname)1.1s]: %(indent)s%(message)s")
+)
+
+logger_w = logging.getLogger("darkestdungeon_worker")
+logger_w.setLevel(logging.DEBUG)
+logger_w.addFilter(IndentFilter())
+logger_w.addHandler(handler_worker)
 
 
 class ModCreationContext:
@@ -36,6 +47,7 @@ class SyncWorker(QThread):
     status_msg = pyqtSignal(str)  # 状态栏文字
     finished_all = pyqtSignal()  # 全部完成
     error_occurred = pyqtSignal(str)  # 错误信息
+    request_info_msg = pyqtSignal(str)
     request_create_mod = pyqtSignal(object)  # 请求主线程创建mod，参数为mod名称
     request_save_settings = pyqtSignal(object, object)
     request_update_metadata = pyqtSignal(str, object)
@@ -56,19 +68,25 @@ class SyncWorker(QThread):
     def run(self):
         total_folders = len(self.tasks)
 
-        for i, task in enumerate(self.tasks):
-            if self._check_cancel():
-                break
+        with LogTimer("总同步过程", logger_obj=logger_w):
+            for i, task in enumerate(self.tasks):
+                if self._check_cancel():
+                    break
 
-            self.progress_total.emit(i, total_folders)
+                self.progress_total.emit(i, total_folders)
 
-            # 使用统一的异常处理包装单个任务
-            try:
-                self._process_single_task(task)
-            except Exception as e:
-                task.mo_info.sync_status = SyncStatus.SYNCFAILED
-                logger.error(f"处理任务 {task.mo_info.name} 时发生错误: {e}")
-                self.error_occurred.emit(f"任务出错 [{task.mo_info.name}]: {str(e)}")
+                # 使用统一的异常处理包装单个任务
+                try:
+                    with LogTimer(
+                        f"处理同步任务: {task.mo_info.name}", logger_obj=logger_w
+                    ):
+                        self._process_single_task(task)
+                except Exception as e:
+                    task.mo_info.sync_status = SyncStatus.SYNCFAILED
+                    logger_w.error(f"处理同步任务 {task.mo_info.name} 时发生错误: {e}")
+                    self.request_info_msg.emit(
+                        f"任务 [{task.mo_info.name}] 同步失败:\n{str(e)}\n\n点击确定继续下一个任务。"
+                    )
 
         if not self._check_cancel():
             self.progress_total.emit(total_folders, total_folders)
@@ -84,47 +102,52 @@ class SyncWorker(QThread):
 
     def _process_single_task(self, task: ModSyncInfo2):
         """处理单个同步任务的核心流程"""
-        if not task.mo_info or not task.source_info:
+        if not task.source_info:
             raise ValueError(f"任务信息不完整 ID: {task.id}")
 
         source_status = task.mo_info.sync_status
 
         # 1. 处理旧版升级 (OUTDATED)
         if source_status == SyncStatus.OUTDATED:
-            self._process_outdated_task(task)
+            with LogTimer(f"升级旧版 Mod: {task.mo_info.name}", logger_obj=logger_w):
+                self._process_outdated_task(task)
             return
 
-        # 2. 验证路径
+        # 2. 其他状态 (SYNCABLE/UPDATEABLE/SYNCED/SYNCFAILED) 走全量同步流程
+        #   验证路径
         src = task.source_info.path
         if not src or not src.exists():
             raise FileNotFoundError(f"源路径不存在: {src}")
 
-        # 3. 准备 Mod 接口 (获取现有 或 创建新)
-        #    这一步会处理 UPDATEABLE 的清理工作或 SYNCABLE 的创建工作
-        mod_name, dst = self._prepare_mod_interface(task)
+        #   这一步会处理 UPDATEABLE/SYNCED/SYNCFAILED 的清理工作或 SYNCABLE 的创建工作
+        with LogTimer(
+            f"准备 Mod: {task.mo_info.name} (状态: {source_status.name})",
+            logger_obj=logger_w,
+        ):
+            mod_name, dst = self._prepare_mod_interface(task)
         if not mod_name:
             raise RuntimeError(f"无法获取或创建 Mod 名称: {task.mo_info.name}")
 
         task.mo_info.name = mod_name
 
-        # 4. 执行文件复制
-        if not self._perform_file_copy(src, dst):
-            # 如果复制失败或取消，抛出异常或直接返回
-            if self._check_cancel():
-                return
-            raise RuntimeError("文件复制失败")
+        #   执行文件复制
+        with LogTimer(f"复制文件: {task.mo_info.name}", logger_obj=logger_w):
+            if not self._perform_file_copy(src, dst):
+                # 如果复制失败或取消，抛出异常或直接返回
+                if self._check_cancel():
+                    return
+                raise RuntimeError("文件复制失败")
 
-        # 5. 应用元数据 (Project XML)
-        self._apply_xml_metadata(mod_name, src, task)
+        #   应用元数据 (Project XML)
+        with LogTimer(f"应用元数据: {task.mo_info.name}", logger_obj=logger_w):
+            self._apply_xml_metadata(mod_name, src, task)
 
-        # 6. 更新状态并保存设置
+        #   更新状态并保存设置
         task.mo_info.sync_status = SyncStatus.SYNCED
         task.mo_info.timeupdated = task.source_info.timeupdated or 0
 
         self.status_msg.emit(f"保存设置: {task.mo_info.name}")
         self.request_save_settings.emit(mod_name, task.mo_info)
-
-        logger.info(f"任务完成: {task.mo_info.name}")
 
     def _process_outdated_task(self, task: ModSyncInfo2) -> None:
         """
@@ -216,27 +239,39 @@ class SyncWorker(QThread):
         status = task.mo_info.sync_status
         mod_name = task.mo_info.name
 
-        if status == SyncStatus.UPDATEABLE:
+        if status in [SyncStatus.UPDATEABLE, SyncStatus.SYNCED, SyncStatus.SYNCFAILED]:
             # === 更新模式 ===
+            logger_w.debug(f"准备清理 Mod: {mod_name} (状态: {status.name})")
+
             mod_path = task.mo_info.path
             if not mod_path or not mod_path.exists():
                 raise FileNotFoundError(f"目标 Mod 路径不存在: {mod_path}")
 
             self.status_msg.emit(f"正在清理旧文件: {mod_name}")
-            self._clean_destination_folder(task.mo_info.path)
-            return mod_name, task.mo_info.path
+            logger_w.debug(f"开始清理 {mod_name}: {mod_path}")
+            self._clean_destination_folder(mod_path)
+            logger_w.debug(f"清理完成 {mod_name}: {mod_path}")
+            return mod_name, mod_path
 
         else:
             # === 创建模式 (SYNCABLE) ===
+            logger_w.debug(f"准备创建 Mod: {mod_name} (状态: {status.name})")
+            # 请求主线程创建 Mod，等待结果
             self.status_msg.emit(f"请求创建 Mod: {mod_name}")
             ctx = ModCreationContext(mod_name)
 
             # 阻塞调用主线程创建 Mod
+            logger_w.debug(f"发送创建Mod请求到主线程: {mod_name}")
             self.request_create_mod.emit(ctx)
+            logger_w.debug(f"主线程创建Mod完成: {mod_name}")
 
             if ctx.success and ctx.created_name:
                 # 预先保存一次设置，防止中间崩溃丢失关联
+                logger_w.debug(
+                    f"主线程创建Mod完成: {ctx.created_name}, 开始请求主线程保存Mod设置"
+                )
                 self._initial_save_new_mod(ctx, task)  # 传 ctx 而不是 interface
+                logger_w.debug(f"保存Mod设置完成: {ctx.created_name}")
                 return ctx.created_name, ctx.created_path
             else:
                 raise RuntimeError(f"Mod 创建失败: {ctx.error_msg}")
@@ -255,10 +290,10 @@ class SyncWorker(QThread):
                 elif item.is_dir():
                     shutil.rmtree(item)
             except OSError as e:
-                logger.warning(f"无法删除 {item}: {e}")
+                logger_w.warning(f"无法删除 {item}: {e}")
 
     def _initial_save_new_mod(self, ctx: ModCreationContext, task: ModSyncInfo2):
-        """新 Mod 创建后的初始保存 - 线程安全版"""
+        """新 Mod 创建后的初始保存"""
         id_val = task.mo_info.id
         isworkshop = id_val is not None
         source_path_prefix = "%WORKSHOP%/" if isworkshop else "%LOCAL%/"
@@ -358,7 +393,7 @@ class SyncWorker(QThread):
             self.request_update_metadata.emit(mod_name, mod_xml_data)
 
         except Exception as e:
-            logger.warning(f"元数据解析失败: {e}")
+            logger_w.warning(f"元数据解析失败: {e}")
 
 
 class DataLoader(QThread):
@@ -377,7 +412,7 @@ class DataLoader(QThread):
             data = self.tool.scan_all_mods()
             self.data_loaded.emit(data)
         except Exception as e:
-            logger.error(f"数据加载出错: {e}")
+            logger_w.error(f"数据加载出错: {e}")
             self.data_loaded.emit([])  # 出错发个空列表防止死等
 
 

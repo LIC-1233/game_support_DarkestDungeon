@@ -76,6 +76,10 @@ class SyncProgressDialog(QDialog):
             self.on_request_update_metadata,
             type=Qt.ConnectionType.QueuedConnection,  # type: ignore
         )
+        self.worker.request_info_msg.connect(
+            self.on_info,
+            type=Qt.ConnectionType.BlockingQueuedConnection,  # type: ignore
+        )
         self._organizer = organizer  # 保存引用
         # 连接信号
         self.worker.progress_total.connect(self.update_total)
@@ -91,7 +95,7 @@ class SyncProgressDialog(QDialog):
         try:
             self.lbl_status.setText(f"正在创建 Mod: {ctx.name}...")
             mod_interface = self._organizer.createMod(mobase.GuessedString(ctx.name))
-            self._organizer.refresh()  # 刷新以确保 Mod 列表更新
+
             if mod_interface:
                 ctx.success = True
 
@@ -102,6 +106,7 @@ class SyncProgressDialog(QDialog):
             else:
                 ctx.success = False
                 ctx.error_msg = "Organizer 返回了空的 Mod 接口"
+            self._organizer.refresh()  # 刷新以确保 Mod 列表更新
         except Exception as e:
             ctx.success = False
             ctx.error_msg = str(e)  # 捕获错误传回
@@ -178,6 +183,9 @@ class SyncProgressDialog(QDialog):
             # (但在 start_sync 中我们已经连接了 finished_all -> accept)
         else:
             self.reject()
+
+    def on_info(self, msg):
+        QMessageBox.information(self, "信息", msg)
 
     def on_error(self, msg):
         QMessageBox.critical(self, "错误", msg)

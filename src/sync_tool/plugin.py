@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import mobase
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QIcon
 
 from ..config import (
@@ -68,8 +69,9 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
 
     def display(self):
         if self._widget is None:
-            self._widget = SyncUI(self._organizer, self.name(), self._manager)
+            self._widget = SyncUI(self._organizer, self._manager, self._parentWidget())
         self._widget.refresh_data()
+        self._widget.setWindowModality(Qt.WindowModality.ApplicationModal)
         self._widget.show()
         self._widget.raise_()
         self._widget.activateWindow()
