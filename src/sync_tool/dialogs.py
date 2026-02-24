@@ -19,6 +19,7 @@ from .data_types import ModSyncInfo2, ModXmlData, MoModInfo
 from .workers import ModCreationContext, SyncManager, SyncWorker
 
 
+# TODO: 手动取消一次全部同步后关闭插件窗口再打开，会再弹出来全部同步自动开始，需要修复这个问题（可能是 SyncManager 没有正确重置导致的）
 class SyncProgressDialog(QDialog):
     def __init__(
         self,
