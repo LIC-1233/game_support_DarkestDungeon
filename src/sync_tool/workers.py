@@ -53,68 +53,6 @@ class SyncWorker(QThread):
         self.tasks = tasks
         self._is_cancelled = False
 
-    def _perform_file_copy(self, src: Path, dst: Path) -> bool:
-        """
-        执行从源路径到目标路径的文件复制操作。
-
-        Args:
-            src: 源文件夹路径
-            dst: 目标文件夹路径
-
-        Returns:
-            复制成功返回 True，失败或被取消返回 False
-        """
-        try:
-            # 1. 统计文件总数（用于下方进度条）
-            self.status_msg.emit(f"正在分析: {src.name} ...")
-            all_files = [f for f in src.rglob("*") if f.is_file()]
-            total_files = len(all_files)
-            self.progress_current.emit(0, total_files)
-
-            # 2. 创建目标根目录
-            if not dst.exists():
-                dst.mkdir(parents=True, exist_ok=True)
-
-            # 3. 开始复制
-            last_emit_time = 0
-            for file_idx, file_path in enumerate(all_files):
-                if self._check_cancel():
-                    return False
-
-                # 计算相对路径，以便在目标处保持结构
-                rel_path = file_path.relative_to(src)
-                if (
-                    rel_path == Path("modfiles.txt")
-                    or rel_path == Path("preview_icon.png")
-                    or rel_path == Path("project.xml")
-                ):
-                    target_file = dst / f"{rel_path.name}.mohidden"
-                else:
-                    target_file = dst / rel_path
-
-                self.status_msg.emit(f"正在复制: {rel_path.name}")
-
-                # 确保目标子文件夹存在
-                if not target_file.parent.exists():
-                    target_file.parent.mkdir(parents=True, exist_ok=True)
-
-                # 复制文件 (copy2 保留元数据)
-                shutil.copy2(file_path, target_file)
-
-                # 更新文件进度条
-                current_time = time()
-                if current_time - last_emit_time > 0.1:  # Limit to 10fps updates
-                    self.progress_current.emit(file_idx + 1, total_files)
-                    last_emit_time = current_time
-
-                # 稍微sleep一下让UI刷新更丝滑（可选，文件极小时防止太快看不到）
-                # time.sleep(0.001)
-
-            return True
-
-        except Exception as e:
-            raise RuntimeError(f"复制文件时出错: {e}")
-
     def run(self):
         total_folders = len(self.tasks)
 
@@ -303,6 +241,22 @@ class SyncWorker(QThread):
             else:
                 raise RuntimeError(f"Mod 创建失败: {ctx.error_msg}")
 
+    def _clean_destination_folder(self, dst: Path):
+        """清理目标文件夹，保留 meta.ini"""
+        if not dst.exists():
+            return
+
+        for item in dst.iterdir():
+            if item.name.lower() == "meta.ini":
+                continue
+            try:
+                if item.is_file():
+                    item.unlink()
+                elif item.is_dir():
+                    shutil.rmtree(item)
+            except OSError as e:
+                logger.warning(f"无法删除 {item}: {e}")
+
     def _initial_save_new_mod(self, ctx: ModCreationContext, task: ModSyncInfo2):
         """新 Mod 创建后的初始保存 - 线程安全版"""
         id_val = task.mo_info.id
@@ -327,21 +281,67 @@ class SyncWorker(QThread):
         # 发送给主线程保存，ctx.mod_interface 仅作为一个“指针”传回去，Worker 不碰它
         self.request_save_settings.emit(ctx.created_name, temp_info)
 
-    def _clean_destination_folder(self, dst: Path):
-        """清理目标文件夹，保留 meta.ini"""
-        if not dst.exists():
-            return
+    def _perform_file_copy(self, src: Path, dst: Path) -> bool:
+        """
+        执行从源路径到目标路径的文件复制操作。
 
-        for item in dst.iterdir():
-            if item.name.lower() == "meta.ini":
-                continue
-            try:
-                if item.is_file():
-                    item.unlink()
-                elif item.is_dir():
-                    shutil.rmtree(item)
-            except OSError as e:
-                logger.warning(f"无法删除 {item}: {e}")
+        Args:
+            src: 源文件夹路径
+            dst: 目标文件夹路径
+
+        Returns:
+            复制成功返回 True，失败或被取消返回 False
+        """
+        try:
+            # 1. 统计文件总数（用于下方进度条）
+            self.status_msg.emit(f"正在分析: {src.name} ...")
+            all_files = [f for f in src.rglob("*") if f.is_file()]
+            total_files = len(all_files)
+            self.progress_current.emit(0, total_files)
+
+            # 2. 创建目标根目录
+            if not dst.exists():
+                dst.mkdir(parents=True, exist_ok=True)
+
+            # 3. 开始复制
+            last_emit_time = 0
+            for file_idx, file_path in enumerate(all_files):
+                if self._check_cancel():
+                    return False
+
+                # 计算相对路径，以便在目标处保持结构
+                rel_path = file_path.relative_to(src)
+                if (
+                    rel_path == Path("modfiles.txt")
+                    or rel_path == Path("preview_icon.png")
+                    or rel_path == Path("project.xml")
+                ):
+                    target_file = dst / f"{rel_path.name}.mohidden"
+                else:
+                    target_file = dst / rel_path
+
+                self.status_msg.emit(f"正在复制: {rel_path.name}")
+
+                # 确保目标子文件夹存在
+                if not target_file.parent.exists():
+                    target_file.parent.mkdir(parents=True, exist_ok=True)
+
+                # 复制文件 (copy2 保留元数据)
+                shutil.copy2(file_path, target_file)
+
+                # 更新文件进度条
+                current_time = time()
+                if current_time - last_emit_time > 0.1:  # Limit to 10fps updates
+                    self.progress_current.emit(file_idx + 1, total_files)
+                    last_emit_time = current_time
+
+                # 稍微sleep一下让UI刷新更丝滑（可选，文件极小时防止太快看不到）
+                # time.sleep(0.001)
+
+            return True
+
+        except Exception as e:
+            raise RuntimeError(f"复制文件时出错: {e}")
 
     def _apply_xml_metadata(self, mod_name: str, src_path: Path, task: ModSyncInfo2):
         """解析 XML 并请求主线程应用"""
