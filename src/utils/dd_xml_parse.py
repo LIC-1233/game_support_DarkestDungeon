@@ -1,9 +1,8 @@
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from utils.logger import logger
-
 from ..sync_tool.data_types import ModXmlData
+from .logger import logger
 
 
 def parse_project_xml(xml_path: Path) -> ModXmlData:
