@@ -2,7 +2,6 @@ import shutil
 from pathlib import Path
 from time import time
 
-import mobase
 from PyQt6.QtCore import QObject, QRunnable, QThread, pyqtSignal
 from PyQt6.QtGui import QImage
 
@@ -26,7 +25,6 @@ class ModCreationContext:
         self.name = name
         self.created_path: Path
         self.created_name: str
-        self.mod_interface: mobase.IModInterface | None = None
         self.success = False
         self.error_msg: str | None = None
 
@@ -45,7 +43,6 @@ class SyncWorker(QThread):
     def __init__(
         self,
         tasks: list[ModSyncInfo2],
-        organizer: mobase.IOrganizer,
         plugin_name: str,
         manager: SyncManager,
     ):
@@ -56,11 +53,9 @@ class SyncWorker(QThread):
         """
         super().__init__()
         self.tasks = tasks
-        self._organizer = organizer
         self._plugin_name = plugin_name
         self._manager = manager
         self._is_cancelled = False
-        self._current_mod_interface: mobase.IModInterface | None = None
 
     def _handle_outdated_sync(self, task: ModSyncInfo2) -> SyncStatus | None:
         """
@@ -73,8 +68,6 @@ class SyncWorker(QThread):
         Returns:
             成功时返回新状态 (SYNCED/UPDATEABLE)，失败时返回 None
         """
-        if task.mo_info is None or not task.mo_info.path:
-            raise ValueError("任务信息不完整")
 
         # 获取源路径和目标路径
         dst = task.mo_info.path
@@ -82,8 +75,7 @@ class SyncWorker(QThread):
 
         self.status_msg.emit(f"正在升级结构: {mod_name}")
         # 1. 获取现有 Mod 接口 (不需要创建新 Mod)
-        mod_interface = self._organizer.modList().getMod(mod_name)
-        if not mod_interface:
+        if not dst.exists():
             raise RuntimeError(f"无法找到 Mod: {mod_name}")
 
         # 2. 复制关键文件 (xml, icon) 并重命名
@@ -105,7 +97,7 @@ class SyncWorker(QThread):
             source_icon = source_files.get("preview_icon.png")
             source_modfiles = source_files.get("modfiles.txt")
 
-        mod_path = Path(mod_interface.absolutePath())
+        mod_path = dst
 
         legacy_xml_files = list(mod_path.glob(LEGACY_XML_PATTERN))
         legacy_manifest_files = list(mod_path.glob(LEGACY_MANIFEST_PATTERN))
@@ -172,7 +164,7 @@ class SyncWorker(QThread):
 
         # [关键] 发送信号给主线程保存，而不是在这里直接调用 save_to_plugin_settings
         # 注意：mod_name 必须传过去，因为 mo_info.name 可能在某些极端情况下未更新
-        self.request_save_settings.emit(mod_interface, task.mo_info)
+        self.request_save_settings.emit(mod_name, task.mo_info)
 
         # 6. 确定最终状态
         if (
@@ -212,7 +204,7 @@ class SyncWorker(QThread):
             # 3. 开始复制
             last_emit_time = 0
             for file_idx, file_path in enumerate(all_files):
-                if self.isInterruptionRequested() or self._is_cancelled:
+                if self._check_cancel():
                     return False
 
                 # 计算相对路径，以便在目标处保持结构
@@ -297,16 +289,11 @@ class SyncWorker(QThread):
 
         # 3. 准备 Mod 接口 (获取现有 或 创建新)
         #    这一步会处理 UPDATEABLE 的清理工作或 SYNCABLE 的创建工作
-        mod_interface = self._prepare_mod_interface(task)
-        if not mod_interface:
-            raise RuntimeError(f"无法获取或创建 Mod 接口: {task.mo_info.name}")
+        mod_name, dst = self._prepare_mod_interface(task)
+        if not mod_name:
+            raise RuntimeError(f"无法获取或创建 Mod 名称: {task.mo_info.name}")
 
-        self._current_mod_interface = mod_interface
-
-        # 更新任务的目标路径 (因为创建新Mod或重命名可能改变路径)
-        dst = Path(mod_interface.absolutePath())
-        task.mo_info.path = dst
-        task.mo_info.name = mod_interface.name()
+        task.mo_info.name = mod_name
 
         # 4. 执行文件复制
         if not self._perform_file_copy(src, dst):
@@ -316,14 +303,14 @@ class SyncWorker(QThread):
             raise RuntimeError("文件复制失败")
 
         # 5. 应用元数据 (Project XML)
-        self._apply_xml_metadata(mod_interface, src, task)
+        self._apply_xml_metadata(mod_name, src, task)
 
         # 6. 更新状态并保存设置
         task.mo_info.sync_status = SyncStatus.SYNCED
         task.mo_info.timeupdated = task.source_info.timeupdated or 0
 
         self.status_msg.emit(f"保存设置: {task.mo_info.name}")
-        self.request_save_settings.emit(mod_interface, task.mo_info)
+        self.request_save_settings.emit(mod_name, task.mo_info)
 
         logger.info(f"任务完成: {task.mo_info.name}")
 
@@ -333,26 +320,24 @@ class SyncWorker(QThread):
         if result_status is not None:
             task.mo_info.sync_status = result_status
             # 获取接口用于保存
-            mod_interface = self._organizer.modList().getMod(task.mo_info.name)
-            if mod_interface:
-                self.request_save_settings.emit(mod_interface, task.mo_info)
+            self.request_save_settings.emit(task.mo_info.name, task.mo_info)
         else:
             raise RuntimeError("升级旧版 Mod 结构失败")
 
-    def _prepare_mod_interface(self, task: ModSyncInfo2) -> mobase.IModInterface | None:
+    def _prepare_mod_interface(self, task: ModSyncInfo2) -> tuple[str, Path]:
         """根据状态决定是更新现有 Mod 还是创建新 Mod"""
         status = task.mo_info.sync_status
         mod_name = task.mo_info.name
 
         if status == SyncStatus.UPDATEABLE:
             # === 更新模式 ===
-            mod_interface = self._organizer.modList().getMod(mod_name)
-            if not mod_interface:
-                return None
+            mod_path = task.mo_info.path
+            if not mod_path or not mod_path.exists():
+                raise FileNotFoundError(f"目标 Mod 路径不存在: {mod_path}")
 
             self.status_msg.emit(f"正在清理旧文件: {mod_name}")
-            self._clean_destination_folder(Path(mod_interface.absolutePath()))
-            return mod_interface
+            self._clean_destination_folder(task.mo_info.path)
+            return mod_name, task.mo_info.path
 
         else:
             # === 创建模式 (SYNCABLE) ===
@@ -362,14 +347,10 @@ class SyncWorker(QThread):
             # 阻塞调用主线程创建 Mod
             self.request_create_mod.emit(ctx)
 
-            # 检查结果
-            if self._check_cancel():
-                return None
-
-            if ctx.success and ctx.mod_interface:
+            if ctx.success and ctx.created_name:
                 # 预先保存一次设置，防止中间崩溃丢失关联
                 self._initial_save_new_mod(ctx, task)  # 传 ctx 而不是 interface
-                return ctx.mod_interface
+                return ctx.created_name, ctx.created_path
             else:
                 raise RuntimeError(f"Mod 创建失败: {ctx.error_msg}")
 
@@ -395,7 +376,7 @@ class SyncWorker(QThread):
         )
 
         # 发送给主线程保存，ctx.mod_interface 仅作为一个“指针”传回去，Worker 不碰它
-        self.request_save_settings.emit(ctx.mod_interface, temp_info)
+        self.request_save_settings.emit(ctx.created_name, temp_info)
 
     def _clean_destination_folder(self, dst: Path):
         """清理目标文件夹，保留 meta.ini"""
@@ -413,9 +394,7 @@ class SyncWorker(QThread):
             except OSError as e:
                 logger.warning(f"无法删除 {item}: {e}")
 
-    def _apply_xml_metadata(
-        self, mod_interface: mobase.IModInterface, src_path: Path, task: ModSyncInfo2
-    ):
+    def _apply_xml_metadata(self, mod_name: str, src_path: Path, task: ModSyncInfo2):
         """解析 XML 并请求主线程应用"""
         project_xml = src_path / "project.xml"
         if not project_xml.exists():
@@ -427,7 +406,7 @@ class SyncWorker(QThread):
 
             # 2. 将解析好的数据发送给主线程去应用
             # 绝对不要在这里调用 mod_interface.setVersion()
-            self.request_update_metadata.emit(mod_interface.name(), mod_xml_data)
+            self.request_update_metadata.emit(mod_name, mod_xml_data)
 
         except Exception as e:
             logger.warning(f"元数据解析失败: {e}")

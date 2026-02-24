@@ -65,7 +65,7 @@ class SyncProgressDialog(QDialog):
     def start_sync(
         self, tasks: list[ModSyncInfo2], organizer: mobase.IOrganizer, plugin_name: str
     ):
-        self.worker = SyncWorker(tasks, organizer, plugin_name, self._manager)
+        self.worker = SyncWorker(tasks, plugin_name, self._manager)
         self.worker.request_create_mod.connect(
             self.on_request_create_mod,
             type=Qt.ConnectionType.BlockingQueuedConnection,  # type: ignore
@@ -93,9 +93,8 @@ class SyncProgressDialog(QDialog):
         try:
             self.lbl_status.setText(f"正在创建 Mod: {ctx.name}...")
             mod_interface = self._organizer.createMod(mobase.GuessedString(ctx.name))
-
+            self._organizer.refresh()  # 刷新以确保 Mod 列表更新
             if mod_interface:
-                ctx.mod_interface = mod_interface
                 ctx.success = True
 
                 # 在主线程提取属性，存入 Context
@@ -109,15 +108,17 @@ class SyncProgressDialog(QDialog):
             ctx.success = False
             ctx.error_msg = str(e)  # 捕获错误传回
 
+    # TODO: 线程安全，但是无法获取最新的 mod_interface 实例，可能导致设置保存失败，如果直接传 mod_interface 会有线程安全问题
     def on_request_update_metadata(self, mod_name: str, xml_data: ModXmlData):
         """[新增] 在主线程安全更新 Mod 元数据"""
         mod = self._organizer.modList().getMod(mod_name)
         if not mod:
+            logger.warning(f"无法找到 Mod 来更新元数据: {mod_name}")
             return
 
         try:
             # 这里的操作是安全的，因为我们在主线程
-            if not mod.version().isValid() and xml_data.versions:
+            if xml_data.versions:
                 mod.setVersion(mobase.VersionInfo(*xml_data.versions))
 
             current_categories = mod.categories()
@@ -132,11 +133,11 @@ class SyncProgressDialog(QDialog):
         except Exception as e:
             logger.error(f"Error updating metadata for {mod_name}: {e}")
 
-    def on_request_save_settings(
-        self, mod_interface: mobase.IModInterface, mo_info: MoModInfo
-    ):
+    def on_request_save_settings(self, mod_name: str, mo_info: MoModInfo):
         """在主线程中安全地保存插件设置"""
         try:
+            # 获取最新的 mod_interface 实例
+            mod_interface = self._organizer.modList().getMod(mod_name)
             if mod_interface:
                 # 调用 MoModInfo 自己的方法，因为现在我们在主线程，这是安全的
                 mo_info.save_to_plugin_settings(
@@ -149,7 +150,7 @@ class SyncProgressDialog(QDialog):
                 pass
         except Exception as e:
             # 记录日志，不要弹窗打断流程
-            logger.error(f"Error saving settings for {mod_interface.name()}: {e}")
+            logger.error(f"Error saving settings for {mod_name}: {e}")
 
     def update_total(self, current, total):
         self.bar_total.setMaximum(total)
@@ -175,6 +176,7 @@ class SyncProgressDialog(QDialog):
             # 2. 我们不在这里 wait()，而是让 worker 在下一次循环检查时自行退出
             # 退出后会触发 finished_all -> self.accept() 关闭窗口
             # 或者是 finished 信号（QThread 自带）
+            self.reject()
 
             # 如果想更稳妥，可以手动连接 worker 的 finished 信号来关闭
             # (但在 start_sync 中我们已经连接了 finished_all -> accept)
