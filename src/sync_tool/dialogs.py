@@ -63,7 +63,7 @@ class SyncProgressDialog(QDialog):
         self.btn_cancel.clicked.connect(self.on_cancel)
 
     def start_sync(self, tasks: list[ModSyncInfo2], organizer: mobase.IOrganizer):
-        self.worker = SyncWorker(tasks, self._manager)
+        self.worker = SyncWorker(tasks)
         self.worker.request_create_mod.connect(
             self.on_request_create_mod,
             type=Qt.ConnectionType.BlockingQueuedConnection,  # type: ignore

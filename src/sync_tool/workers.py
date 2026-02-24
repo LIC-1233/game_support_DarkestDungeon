@@ -5,6 +5,7 @@ from time import time
 from PyQt6.QtCore import QObject, QRunnable, QThread, pyqtSignal
 from PyQt6.QtGui import QImage
 
+from ..utils.dd_xml_parse import parse_project_xml
 from ..utils.logger import logger
 from .constants import (
     LEGACY_ICON_PATTERN,
@@ -42,7 +43,6 @@ class SyncWorker(QThread):
     def __init__(
         self,
         tasks: list[ModSyncInfo2],
-        manager: SyncManager,
     ):
         """
         tasks: list of ModSyncInfo objects containing source and destination paths
@@ -51,7 +51,6 @@ class SyncWorker(QThread):
         """
         super().__init__()
         self.tasks = tasks
-        self._manager = manager
         self._is_cancelled = False
 
     def _handle_outdated_sync(self, task: ModSyncInfo2) -> SyncStatus | None:
@@ -361,7 +360,7 @@ class SyncWorker(QThread):
 
         try:
             # 1. 在 Worker 线程做繁重的 IO/解析工作 (这是安全的)
-            mod_xml_data = self._manager.parse_project_xml(project_xml)
+            mod_xml_data = parse_project_xml(project_xml)
 
             # 2. 将解析好的数据发送给主线程去应用
             # 绝对不要在这里调用 mod_interface.setVersion()

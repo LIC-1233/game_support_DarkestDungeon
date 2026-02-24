@@ -1,12 +1,12 @@
 import os
 import re
 import time
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import mobase
 
 from ..game_basic import DarkestDungeonGameBasic
+from ..utils.dd_xml_parse import parse_project_xml
 from ..utils.logger import logger
 from ..utils.steam_utils import find_workshop_data, find_workshop_path
 from .constants import (
@@ -17,7 +17,6 @@ from .constants import (
 )
 from .data_types import (
     ModSyncInfo2,
-    ModXmlData,
     MoModInfo,
     SourceModInfo,
     SyncStatus,
@@ -404,46 +403,6 @@ class SyncManager:
             logger.warning(f"无权访问路径: {path}")
         return max_mtime
 
-    def parse_project_xml(self, xml_path: Path) -> ModXmlData:
-        if not xml_path.exists():
-            return ModXmlData()
-        try:
-            tree = ET.parse(xml_path)
-            root = tree.getroot()
-            name = root.findtext("Title", default="无名称")
-            desc = root.findtext("ItemDescription", default="无描述")
-
-            # Version
-            try:
-                v_major = int(root.findtext("VersionMajor", default="0"))
-                v_minor = int(root.findtext("VersionMinor", default="0"))
-                v_patch = int(root.findtext("TargetBuild", default="0"))
-            except (ValueError, TypeError):
-                v_major, v_minor, v_patch = 0, 0, 0
-            versions = (v_major, v_minor, v_patch)
-
-            # Tags
-            tags = []
-            tags_elem = root.find("Tags")
-            if tags_elem is not None:
-                for child in tags_elem:
-                    if child.text:
-                        tags.append(child.text)
-
-            # PublishedFileId
-            published_file_id = root.findtext("PublishedFileId", default="0")
-
-            return ModXmlData(
-                title=name,
-                description=desc,
-                versions=versions,
-                tags=tags,
-                published_file_id=published_file_id,
-            )
-        except (ET.ParseError, OSError) as e:
-            logger.error(f"解析XML文件失败 {xml_path}: {e}", exc_info=True)
-            return ModXmlData()
-
     def _get_xml_data(self, xml_path: Path) -> tuple[str, str]:
-        data = self.parse_project_xml(xml_path)
+        data = parse_project_xml(xml_path)
         return data.title, data.description
