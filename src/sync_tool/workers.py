@@ -130,6 +130,15 @@ class SyncWorker(QThread):
 
         task.mo_info.name = mod_name
 
+        #   先持久化标记为同步失败，防止中途崩溃导致状态不一致
+        task.mo_info.sync_status = SyncStatus.SYNCFAILED
+        self.request_save_settings.emit(mod_name, task.mo_info)
+        task.mo_info.sync_status = source_status
+
+        #   应用元数据 (Project XML)
+        with LogTimer(f"应用元数据: {task.mo_info.name}", logger_obj=logger_w):
+            self._apply_xml_metadata(mod_name, src, task)
+
         #   执行文件复制
         with LogTimer(f"复制文件: {task.mo_info.name}", logger_obj=logger_w):
             if not self._perform_file_copy(src, dst):
@@ -137,10 +146,6 @@ class SyncWorker(QThread):
                 if self._check_cancel():
                     return
                 raise RuntimeError("文件复制失败")
-
-        #   应用元数据 (Project XML)
-        with LogTimer(f"应用元数据: {task.mo_info.name}", logger_obj=logger_w):
-            self._apply_xml_metadata(mod_name, src, task)
 
         #   更新状态并保存设置
         task.mo_info.sync_status = SyncStatus.SYNCED
@@ -373,6 +378,7 @@ class SyncWorker(QThread):
                 # 稍微sleep一下让UI刷新更丝滑（可选，文件极小时防止太快看不到）
                 # time.sleep(0.001)
 
+            logger_w.debug(f"文件复制完成: {src.name} -> {dst.name}")
             return True
 
         except Exception as e:

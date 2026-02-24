@@ -70,11 +70,11 @@ class SyncProgressDialog(QDialog):
         )
         self.worker.request_save_settings.connect(
             self.on_request_save_settings,
-            type=Qt.ConnectionType.QueuedConnection,  # type: ignore
+            type=Qt.ConnectionType.BlockingQueuedConnection,  # type: ignore
         )
         self.worker.request_update_metadata.connect(
             self.on_request_update_metadata,
-            type=Qt.ConnectionType.QueuedConnection,  # type: ignore
+            type=Qt.ConnectionType.BlockingQueuedConnection,  # type: ignore
         )
         self.worker.request_info_msg.connect(
             self.on_info,
