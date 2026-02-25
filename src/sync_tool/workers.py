@@ -414,6 +414,9 @@ class DataLoader(QThread):
         try:
             # 调用 tool 实例的方法获取数据
             data = self.tool.scan_all_mods()
+            data = sorted(
+                data, key=lambda x: x.mo_info.sync_status.value
+            )  # 按状态排序，SYNCABLE 最前面
             self.data_loaded.emit(data)
         except Exception as e:
             logger_worker.error(f"数据加载出错: {e}")

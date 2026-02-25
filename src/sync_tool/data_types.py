@@ -60,11 +60,11 @@ class PostLoadAction(Enum):
 
 
 class SyncStatus(Enum):
-    SYNCABLE = auto()  # 没有对应mod，需要同步
-    UPDATEABLE = auto()  # 有对应mod，需要更新
-    OUTDATED = auto()  # 有对应mod，但是是v1版本
-    SYNCED = auto()  # 有对应mod，已同步，无更新
     SYNCFAILED = auto()  # 同步失败
+    OUTDATED = auto()  # 有对应mod，但是是v1版本
+    UPDATEABLE = auto()  # 有对应mod，需要更新
+    SYNCABLE = auto()  # 没有对应mod，需要同步
+    SYNCED = auto()  # 有对应mod，已同步，无更新
 
 
 @dataclass
