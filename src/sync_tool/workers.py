@@ -92,6 +92,9 @@ class SyncWorker(QThread):
             self.progress_total.emit(total_folders, total_folders)
             self.status_msg.emit("同步完成")
             self.finished_all.emit()
+        else:
+            self.status_msg.emit("同步已取消")
+            self.finished_all.emit()
 
     def cancel(self):
         self._is_cancelled = True

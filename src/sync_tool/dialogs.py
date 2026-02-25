@@ -178,7 +178,6 @@ class SyncProgressDialog(QDialog):
             # 2. 我们不在这里 wait()，而是让 worker 在下一次循环检查时自行退出
             # 退出后会触发 finished_all -> self.accept() 关闭窗口
             # 或者是 finished 信号（QThread 自带）
-            self.reject()
 
             # 如果想更稳妥，可以手动连接 worker 的 finished 信号来关闭
             # (但在 start_sync 中我们已经连接了 finished_all -> accept)
@@ -190,4 +189,4 @@ class SyncProgressDialog(QDialog):
 
     def on_error(self, msg):
         QMessageBox.critical(self, "错误", msg)
-        self.reject()
+        self.on_cancel()

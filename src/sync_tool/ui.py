@@ -286,13 +286,12 @@ class SyncUI(QWidget):
         # 根据状态执行后续操作
         if self._pending_action == PostLoadAction.SYNC_ALL:
             self._process_pending_sync(data)
-            self._organizer.refresh()
         elif self._pending_action == PostLoadAction.UPDATE_ALL:
             self._process_pending_update(data)
-            self._organizer.refresh()
         elif self._pending_action == PostLoadAction.UPGRADE_ALL:
             self._process_pending_upgrade(data)
-            self._organizer.refresh()
+        self._pending_action = PostLoadAction.NONE  # 重置状态
+        self._organizer.refresh()
 
     def _process_pending_sync(self, data: list[ModSyncInfo2]):
         syncable_tasks = [
