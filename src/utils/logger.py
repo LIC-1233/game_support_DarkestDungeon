@@ -1,4 +1,5 @@
 import logging
+import os
 import threading
 import time
 from functools import wraps
@@ -33,42 +34,51 @@ class IndentFilter(logging.Filter):
 
 
 # --- 配置日志系统 ---
-handler_main = logging.FileHandler("logs/darkestdungeon.log", "w", "utf-8")
-# 在 Formatter 中加入 %(indent)s
-handler_main.setFormatter(
-    logging.Formatter("%(asctime)s [%(levelname)1.1s]: %(indent)s%(message)s")
+def setup_logger(name: str, log_file: str, level=logging.INFO) -> logging.Logger:
+    """创建并配置 logger 的工厂函数"""
+    # 确保日志目录存在
+    os.makedirs(os.path.dirname(log_file), exist_ok=True)
+
+    # 创建 handler（formatter 可复用）
+    handler = logging.FileHandler(log_file, mode="w", encoding="utf-8")
+    formatter = logging.Formatter(
+        "%(asctime)s [%(levelname)1.1s]: %(indent)s%(message)s"
+    )
+    handler.setFormatter(formatter)
+
+    # 配置 logger
+    logger = logging.getLogger(name)
+    logger.setLevel(level)
+    logger.addFilter(IndentFilter())  # 确保 IndentFilter 已定义
+    logger.addHandler(handler)
+
+    # 避免日志传播到 root logger（可选，根据需求）
+    logger.propagate = False
+
+    return logger
+
+
+logger = setup_logger(
+    "darkestdungeon",
+    "logs/darkestdungeon.log",
 )
-
-logger = logging.getLogger("darkestdungeon")
-logger.setLevel(logging.INFO)
-# 添加 Filter
-logger.addFilter(IndentFilter())
-logger.addHandler(handler_main)
-
-
-# Watchdog 日志器，专门记录监控相关的日志，与主日志分开，方便分析和排查问题
-handler_watchdog = logging.FileHandler("logs/darkestdungeon_watchdog.log", "w", "utf-8")
-# 在 Formatter 中加入 %(indent)s
-handler_watchdog.setFormatter(
-    logging.Formatter("%(asctime)s [%(levelname)1.1s]: %(indent)s%(message)s")
+logger_watchdog = setup_logger(
+    "darkestdungeon_watchdog",
+    "logs/darkestdungeon_watchdog.log",
 )
-
-logger_w = logging.getLogger("darkestdungeon_watchdog")
-logger_w.setLevel(logging.INFO)
-# 添加 Filter
-logger_w.addFilter(IndentFilter())
-logger_w.addHandler(handler_watchdog)
+logger_worker = setup_logger(
+    "darkestdungeon_worker",
+    "logs/darkestdungeon_worker.log",
+)
 
 
 def set_debug_level(debug_enabled: bool):
     """根据配置设置日志级别"""
     level = logging.DEBUG if debug_enabled else logging.INFO
-    logger.setLevel(level)
-    logger_w.setLevel(level)
-    for handler in logger.handlers:
-        handler.setLevel(level)
-    for handler in logger_w.handlers:
-        handler.setLevel(level)
+    for log in [logger, logger_watchdog, logger_worker]:
+        log.setLevel(level)
+        for handler in log.handlers:
+            handler.setLevel(level)
 
 
 class LogTimer:

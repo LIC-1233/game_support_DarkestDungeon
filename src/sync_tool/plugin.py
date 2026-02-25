@@ -9,7 +9,6 @@ from ..config import (
 )
 from ..game import DarkestDungeonGame
 from ..utils.instance_manager import Registry, managed
-from ..utils.logger import logger
 from .constants import PLUGIN_NAME
 from .logic import SyncManager
 from .ui import SyncUI
@@ -26,7 +25,6 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
         self._manager = SyncManager(organizer, self.get_game_path())
         if self._widget is None:
             self._widget = SyncUI(self._organizer, self._manager)
-        logger.info("Darkest Dungeon Mod Sync Tool initialized")
         return True
 
     def name(self):

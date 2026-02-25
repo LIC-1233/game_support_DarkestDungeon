@@ -23,7 +23,6 @@ from ..config import (
     SYNC_TOOL_TABLE_STYLE,
     SYNC_TOOL_WINDOW_TITLE_STYLE,
 )
-from ..utils.logger import logger
 from .constants import PLUGIN_NAME
 from .data_types import ModSyncInfo2, PostLoadAction, SyncStatus
 from .dialogs import SyncProgressDialog
@@ -51,6 +50,9 @@ class SyncUI(QWidget):
         # 标题 (保持不变)
         title_label = QLabel("Darkest Dungeon Mod Sync")
         title_label.setStyleSheet(SYNC_TOOL_WINDOW_TITLE_STYLE)
+        title_layout = QHBoxLayout()
+        title_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title_layout.addWidget(title_label)
 
         # ===============================================
         # 设置区域 (Auto Sync & Auto Update)
@@ -62,6 +64,8 @@ class SyncUI(QWidget):
         # TODO: 这个功能目前还没有实现，后续添加启动MO2后自动同步相关逻辑
         self.chk_auto_sync = QCheckBox("开启Mod自动同步 (Auto Sync)")
         self.chk_auto_update = QCheckBox("开启Mod自动更新 (Auto Update)")
+        self.chk_auto_sync.setVisible(False)  # 先隐藏，等功能完善后再显示
+        self.chk_auto_update.setVisible(False)  # 先隐藏，等功能完善后再显示
 
         # 2. 勾选框样式
         self.chk_auto_sync.setStyleSheet(SYNC_TOOL_CHECKBOX_STYLE)
@@ -210,7 +214,7 @@ class SyncUI(QWidget):
 
         self.container_stack.addWidget(self.loading_label)  # 索引 0
         self.container_stack.addWidget(self.table)  # 索引 1
-        layout.addWidget(title_label)
+        layout.addLayout(title_layout)
         layout.addLayout(settings_layout)
         layout.addWidget(self.container_stack)
         layout.addLayout(btn_layout)
@@ -297,7 +301,6 @@ class SyncUI(QWidget):
         syncable_tasks = [
             item for item in data if item.mo_info.sync_status == SyncStatus.SYNCABLE
         ]
-        logger.debug(f"Found {len(syncable_tasks)} syncable tasks")
         if syncable_tasks:
             self._execute_batch_tasks(syncable_tasks)
         else:
@@ -307,7 +310,6 @@ class SyncUI(QWidget):
         updateable_tasks = [
             item for item in data if item.mo_info.sync_status == SyncStatus.UPDATEABLE
         ]
-        logger.debug(f"Found {len(updateable_tasks)} updateable tasks")
         if updateable_tasks:
             self._execute_batch_tasks(updateable_tasks)
         else:
@@ -317,7 +319,6 @@ class SyncUI(QWidget):
         outdated_tasks = [
             item for item in data if item.mo_info.sync_status == SyncStatus.OUTDATED
         ]
-        logger.debug(f"Found {len(outdated_tasks)} outdated tasks")
         if outdated_tasks:
             self._execute_batch_tasks(outdated_tasks)
         else:
