@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import mobase
-from PyQt6.QtCore import QDir, QStandardPaths
+from PyQt6.QtCore import QDir, QFileInfo, QStandardPaths
 from PyQt6.QtGui import QIcon
 
 from .save import DarkestDungeonSaveGame
@@ -101,6 +101,40 @@ class DarkestDungeonGameBasic(mobase.IPluginGame):
         raise FileNotFoundError(
             f"Binary file not found in any of the expected paths: {possible_paths}"
         )
+
+    def executables(self) -> list[mobase.ExecutableInfo]:
+        game_name = self.gameName()
+        game_dir = self.gameDirectory()
+        return [
+            mobase
+            .ExecutableInfo(
+                f"{game_name} Steam x64",
+                QFileInfo(game_dir, "_windows/win64/Darkest.exe"),
+            )
+            .withWorkingDirectory(game_dir)
+            .withArgument("-skipvalidation"),
+            mobase
+            .ExecutableInfo(
+                f"{game_name} x64",
+                QFileInfo(game_dir, "_windowsnosteam/win64/Darkest.exe"),
+            )
+            .withWorkingDirectory(game_dir)
+            .withArgument("-skipvalidation"),
+            mobase
+            .ExecutableInfo(
+                f"{game_name} Steam x32",
+                QFileInfo(game_dir, "_windows/win32/Darkest.exe"),
+            )
+            .withWorkingDirectory(game_dir)
+            .withArgument("-skipvalidation"),
+            mobase
+            .ExecutableInfo(
+                f"{game_name} x32",
+                QFileInfo(game_dir, "_windowsnosteam/win32/Darkest.exe"),
+            )
+            .withWorkingDirectory(game_dir)
+            .withArgument("-skipvalidation"),
+        ]
 
     def getLauncherName(self) -> str:
         return ""
