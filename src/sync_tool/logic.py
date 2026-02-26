@@ -7,6 +7,7 @@ import mobase
 
 from ..game_basic import DarkestDungeonGameBasic
 from ..utils.dd_xml_parse import parse_project_xml
+from ..utils.file_utils import get_local_mod_last_mtime
 from ..utils.logger import logger
 from ..utils.steam_utils import find_workshop_data, find_workshop_path
 from .constants import (
@@ -66,6 +67,13 @@ class SyncManager:
             mod_interface: mobase.IModInterface = mod_list.getMod(mod_name)
             mod_path = Path(mod_interface.absolutePath())
 
+            # 直接从插件设置创建MoModInfo实例
+            mo_mod_info = MoModInfo.from_plugin_settings(
+                mod_interface,
+                str(self.workshop_path) if self.workshop_path else "",
+                str(self.local_mods_path),
+            )
+
             # legacy 信息
             legacy_isworkshop: bool | None = None
             legacy_id: str | None = None
@@ -97,6 +105,9 @@ class SyncManager:
                         f"旧版 Mod {mod_name} 的 xml 和 manifest 文件 ID 不匹配: {legacy_id} vs {legacy_manifest_file_name[1:-9]}"
                     )
                 legacy_manifest = legacy_manifest_file.read_text(encoding="utf-8")
+                if not mo_mod_info.timeupdated:
+                    legacy_manifest_mtime = get_local_mod_last_mtime(mod_path)
+                    mo_mod_info.timeupdated = legacy_manifest_mtime
 
             if legacy_icon_files:
                 legacy_icon = legacy_icon_files[0]
@@ -108,13 +119,6 @@ class SyncManager:
             mod_description = None
             mod_icon = mod_icon_path if mod_icon_path.exists() else None
             mod_xml = mod_xml_path if mod_xml_path.exists() else None
-
-            # 直接从插件设置创建MoModInfo实例
-            mo_mod_info = MoModInfo.from_plugin_settings(
-                mod_interface,
-                str(self.workshop_path) if self.workshop_path else "",
-                str(self.local_mods_path),
-            )
 
             if mod_xml and mod_xml.exists():
                 _, mod_description = self._get_xml_data(mod_xml)
@@ -149,7 +153,7 @@ class SyncManager:
                 icon_path = icon_path if icon_path.exists() else None
 
                 start_time = time.perf_counter()
-                timeupdated = self.get_last_mtime(mod_path)
+                timeupdated = get_local_mod_last_mtime(mod_path)
                 elapsed = time.perf_counter() - start_time
                 logger.debug(f"扫描路径 {mod_path} 耗时: {elapsed:.4f}s")
                 legacy_id = None
@@ -157,8 +161,7 @@ class SyncManager:
                 legacy_manifest_files = list(mod_path.glob("*.manifest"))
                 if legacy_manifest_files:
                     legacy_manifest_file = legacy_manifest_files[0]
-                    legacy_manifest_file_name = legacy_manifest_file.name
-                    legacy_id = legacy_manifest_file_name[1:-9]
+                    legacy_id = legacy_manifest_file.name[1:-9]
 
                 local_mods.append(
                     SourceModInfo(
@@ -388,20 +391,6 @@ class SyncManager:
         )
 
         return ModSyncInfo2(id=mod_id, mo_info=mo_info, source_info=source_info)
-
-    def get_last_mtime(self, path: Path) -> int:
-        """高效获取文件夹内最后修改时间 (Unix时间戳)"""
-        max_mtime = 0
-        try:
-            for entry in os.scandir(path):
-                if entry.is_file():
-                    # 仅对比秒级即可，ns 可能会因文件系统差异导致误判更新
-                    max_mtime = max(max_mtime, int(entry.stat().st_mtime))
-                elif entry.is_dir():
-                    max_mtime = max(max_mtime, self.get_last_mtime(Path(entry.path)))
-        except PermissionError:
-            logger.warning(f"无权访问路径: {path}")
-        return max_mtime
 
     def _get_xml_data(self, xml_path: Path) -> tuple[str, str]:
         data = parse_project_xml(xml_path)

@@ -162,8 +162,8 @@ class MoModInfo:
     def save_to_plugin_settings(
         self,
         mod_interface: mobase.IModInterface,
-        workshop_path: str,
-        local_mods_path: str,
+        workshop_path: Path,
+        local_mods_path: Path,
     ) -> None:
         """将当前实例保存到MO2插件设置
 
@@ -175,11 +175,15 @@ class MoModInfo:
             mod_interface.setPluginSetting(PLUGIN_NAME, self._CONFIG_KEY_ID, self.id)
 
         if self.source_path is not None:
-            src_path = str(self.source_path)
-            if workshop_path in src_path:
-                src_path = src_path.replace(workshop_path, TOKEN_WORKSHOP)
-            if local_mods_path in src_path:
-                src_path = src_path.replace(local_mods_path, TOKEN_LOCAL)
+            src_path = str(self.source_path.absolute())
+            if workshop_path in self.source_path.parents:
+                src_path = src_path.replace(
+                    str(workshop_path.absolute()), TOKEN_WORKSHOP
+                )
+            if local_mods_path in self.source_path.parents:
+                src_path = src_path.replace(
+                    str(local_mods_path.absolute()), TOKEN_LOCAL
+                )
             mod_interface.setPluginSetting(
                 PLUGIN_NAME, self._CONFIG_KEY_SOURCE_PATH, src_path
             )

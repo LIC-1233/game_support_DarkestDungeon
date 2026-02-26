@@ -146,8 +146,8 @@ class SyncProgressDialog(QDialog):
                 # 调用 MoModInfo 自己的方法，因为现在我们在主线程，这是安全的
                 mo_info.save_to_plugin_settings(
                     mod_interface,
-                    str(self._manager.workshop_path),
-                    str(self._manager.mods_root),
+                    self._manager.workshop_path or Path(),
+                    self._manager.local_mods_path,
                 )
                 logger.info(f"设置已保存到 Mod: {mod_interface.name()}")
             else:

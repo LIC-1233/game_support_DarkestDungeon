@@ -10,8 +10,6 @@ from ..utils.logger import LogTimer, logger_worker
 from .constants import (
     LEGACY_ICON_PATTERN,
     LEGACY_XML_PATTERN,
-    TOKEN_LOCAL,
-    TOKEN_WORKSHOP,
 )
 from .data_types import ModSyncInfo2, MoModInfo, SyncStatus
 from .logic import SyncManager
@@ -204,19 +202,21 @@ class SyncWorker(QThread):
         # 4. 写入新的 Plugin Settings (记录 ID 等)
         isworkshop = task.mo_info.legacy_isworkshop
         assert isworkshop is not None
-        id_val = task.mo_info.legacy_id
+        if isworkshop:
+            id_val = task.mo_info.legacy_id
+        else:
+            id_val = None
         timeupdated = task.mo_info.timeupdated or 0
         if task.source_info:
-            source_path_prefix = TOKEN_WORKSHOP if isworkshop else TOKEN_LOCAL
-            source_path_str = source_path_prefix + task.source_info.path.name
+            source_path = task.source_info.path
         else:
-            source_path_str = None
+            source_path = None
 
         # 5. 更新 task 的 mo_info 信息并自动保存
         task.mo_info.id = id_val
         task.mo_info.isworkshop = isworkshop
         task.mo_info.timeupdated = timeupdated
-        task.mo_info.source_path = Path(source_path_str) if source_path_str else None
+        task.mo_info.source_path = source_path
         task.mo_info.icon = dst / "preview_icon.png.mohidden"
 
         # 6. 确定最终状态
@@ -299,8 +299,7 @@ class SyncWorker(QThread):
         """新 Mod 创建后的初始保存"""
         id_val = task.mo_info.id
         isworkshop = id_val is not None
-        source_path_prefix = TOKEN_WORKSHOP if isworkshop else TOKEN_LOCAL
-        source_path = source_path_prefix + task.source_info.path.name  # type: ignore
+        source_path = task.source_info.path  # type: ignore
 
         # 安全：直接使用主线程回填的字符串/路径，不触碰 C++ 对象
         safe_path = ctx.created_path
@@ -311,7 +310,7 @@ class SyncWorker(QThread):
             sync_status=SyncStatus.SYNCED,
             id=id_val,
             name=safe_name,
-            source_path=Path(source_path),
+            source_path=source_path,
             timeupdated=0,
             isworkshop=isworkshop,
         )
