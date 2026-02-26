@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import mobase
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QIcon
@@ -7,8 +5,7 @@ from PyQt6.QtGui import QIcon
 from ..config import (
     ASSETS_PATH,
 )
-from ..game import DarkestDungeonGame
-from ..utils.instance_manager import Registry, managed
+from ..utils.instance_manager import managed
 from .constants import PLUGIN_NAME
 from .logic import SyncManager
 from .ui import SyncUI
@@ -22,7 +19,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
 
     def init(self, organizer):
         self._organizer = organizer
-        self._manager = SyncManager(organizer, self.get_game_path())
+        self._manager = SyncManager(organizer)
         if self._widget is None:
             self._widget = SyncUI(self._organizer, self._manager)
         return True
@@ -73,7 +70,3 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
         self._widget.show()
         self._widget.raise_()
         self._widget.activateWindow()
-
-    def get_game_path(self) -> Path:
-        game = Registry.get(DarkestDungeonGame)
-        return Path(game.gameDirectory().absolutePath())

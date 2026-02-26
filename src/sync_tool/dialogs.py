@@ -112,51 +112,19 @@ class SyncProgressDialog(QDialog):
             ctx.success = False
             ctx.error_msg = str(e)  # 捕获错误传回
 
-    # TODO: 线程安全，但是无法获取最新的 mod_interface 实例，可能导致设置保存失败，如果直接传 mod_interface 会有线程安全问题
     def on_request_update_metadata(self, mod_name: str, xml_data: ModXmlData):
-        """[新增] 在主线程安全更新 Mod 元数据"""
-        mod = self._organizer.modList().getMod(mod_name)
-        if not mod:
-            logger.warning(f"无法找到 Mod 来更新元数据: {mod_name}")
-            return
-
+        """在主线程安全更新 Mod 元数据"""
         try:
-            # 这里的操作是安全的，因为我们在主线程
-            if xml_data.versions:
-                mod.setVersion(mobase.VersionInfo(*xml_data.versions))
-
-            current_categories = mod.categories()
-            for tag in xml_data.tags:
-                if tag not in current_categories:
-                    mod.addCategory(str(tag))
-
-            if not mod.url() and xml_data.published_file_id:
-                mod.setUrl(
-                    f"https://steamcommunity.com/sharedfiles/filedetails/?id={xml_data.published_file_id}"
-                )
-        except Exception as e:
-            logger.error(f"Error updating metadata for {mod_name}: {e}")
+            self._manager.update_metadata(mod_name, xml_data)
+        except ValueError as e:
+            logger.warning(f"更新元数据失败: {e}")
 
     def on_request_save_settings(self, mod_name: str, mo_info: MoModInfo):
         """在主线程中安全地保存插件设置"""
         try:
-            # 获取最新的 mod_interface 实例
-            mod_interface = self._organizer.modList().getMod(mod_name)
-            if mod_interface:
-                # 调用 MoModInfo 自己的方法，因为现在我们在主线程，这是安全的
-                mo_info.save_to_plugin_settings(
-                    mod_interface,
-                    self._manager.workshop_path or Path(),
-                    self._manager.local_mods_path,
-                )
-                logger.info(f"设置已保存到 Mod: {mod_interface.name()}")
-            else:
-                # 这种情况可能发生，如果 mod 刚刚被删除了
-                logger.warning(f"无法找到 Mod 来保存设置: {mod_name}")
-                pass
-        except Exception as e:
-            # 记录日志，不要弹窗打断流程
-            logger.error(f"Error saving settings for {mod_name}: {e}")
+            self._manager.save_settings(mod_name, mo_info)
+        except ValueError as e:
+            logger.warning(f"保存插件设置失败: {e}")
 
     def update_total(self, current, total):
         self.bar_total.setMaximum(total)

@@ -5,9 +5,11 @@ from pathlib import Path
 
 import mobase
 
+from ..game import DarkestDungeonGame
 from ..game_basic import DarkestDungeonGameBasic
 from ..utils.dd_xml_parse import parse_project_xml
 from ..utils.file_utils import get_local_mod_last_mtime
+from ..utils.instance_manager import Registry
 from ..utils.logger import logger
 from ..utils.steam_utils import find_workshop_data, find_workshop_path
 from .constants import (
@@ -18,6 +20,7 @@ from .constants import (
 )
 from .data_types import (
     ModSyncInfo2,
+    ModXmlData,
     MoModInfo,
     SourceModInfo,
     SyncStatus,
@@ -39,9 +42,11 @@ class IdGenerator:
 
 
 class SyncManager:
-    def __init__(self, organizer: mobase.IOrganizer, game_path: Path):
+    def __init__(self, organizer: mobase.IOrganizer):
         self._organizer = organizer
-        self.game_path = game_path
+        self.game_path = Path(
+            Registry.get(DarkestDungeonGame).gameDirectory().absolutePath()
+        )
         self.mods_root = Path(self._organizer.modsPath())
         self.local_mods_path = self.game_path / "mods"
         self.workshop_path = None
@@ -49,17 +54,68 @@ class SyncManager:
         if workshop_path:
             self.workshop_path = workshop_path.resolve()
 
+    def update_status(self, mod_info: ModSyncInfo2, new_status: SyncStatus):
+        """在主线程安全地更新 Mod 的同步状态"""
+        mod_name = mod_info.mo_info.name
+        try:
+            mod = self._organizer.modList().getMod(mod_name)
+            if not mod:
+                raise ValueError(f"无法找到 Mod 来更新状态: {mod_name}")
+            mod_info.set_sync_status(new_status)
+            self.save_settings(mod_name, mod_info.mo_info)  # 同步状态改变后保存设置
+            logger.info(f"Mod '{mod_name}' 状态已更新为 {new_status.name}")
+        except Exception as e:
+            raise ValueError(f"Error updating status for {mod_name}: {e}")
+
+    def update_metadata(self, mod_name: str, xml_data: ModXmlData):
+        """[新增] 在主线程安全更新 Mod 元数据"""
+        try:
+            mod = self._organizer.modList().getMod(mod_name)
+            if not mod:
+                raise ValueError(f"无法找到 Mod 来更新元数据: {mod_name}")
+
+            if xml_data.versions:
+                mod.setVersion(mobase.VersionInfo(*xml_data.versions))
+
+            current_categories = mod.categories()
+            for tag in xml_data.tags:
+                if tag not in current_categories:
+                    mod.addCategory(str(tag))
+
+            if not mod.url() and xml_data.published_file_id:
+                mod.setUrl(
+                    f"https://steamcommunity.com/sharedfiles/filedetails/?id={xml_data.published_file_id}"
+                )
+        except Exception as e:
+            raise ValueError(f"Error updating metadata for {mod_name}: {e}")
+
+    def save_settings(self, mod_name: str, mo_info: MoModInfo):
+        """在主线程中安全地保存插件设置"""
+        try:
+            mod_interface = self._organizer.modList().getMod(mod_name)
+            if not mod_interface:
+                # 这种情况可能发生，如果 mod 刚刚被删除了
+                raise ValueError(f"无法找到 Mod 来保存设置: {mod_name}")
+
+            mo_info.save_to_plugin_settings(
+                mod_interface,
+                self.workshop_path or Path(),
+                self.local_mods_path,
+            )
+            logger.info(f"设置已保存到 Mod: {mod_interface.name()}")
+        except Exception as e:
+            raise ValueError(f"Error saving settings for {mod_name}: {e}")
+
     def scan_all_mods(self) -> list[ModSyncInfo2]:
-        mo_data = self._scan_mo_mods()
-        local_data = self._scan_local_mods()
-        workshop_data = self._scan_workshop_mods()
-        mod_status_map = self._finalize_sync_status(mo_data, local_data, workshop_data)
-        return mod_status_map
+        sync_helper = ScanHelper(
+            mods_root=self.mods_root,
+            workshop_path=self.workshop_path,
+            local_mods_path=self.local_mods_path,
+        )
 
-    def _scan_mo_mods(self) -> list[MoModInfo]:
-        mo_mods: list[MoModInfo] = []
+        # 所有与mobase的交互必需在主线程调用
         mod_list = self._organizer.modList()
-
+        mo_mods: list[tuple[MoModInfo, Path]] = []
         for mod_name in mod_list.allMods():
             if mod_name == "Overwrite":
                 continue
@@ -67,13 +123,42 @@ class SyncManager:
             mod_interface: mobase.IModInterface = mod_list.getMod(mod_name)
             mod_path = Path(mod_interface.absolutePath())
 
-            # 直接从插件设置创建MoModInfo实例
-            mo_mod_info = MoModInfo.from_plugin_settings(
-                mod_interface,
-                str(self.workshop_path) if self.workshop_path else "",
-                str(self.local_mods_path),
-            )
+            mo_mods.append((
+                MoModInfo.from_plugin_settings(
+                    mod_interface,
+                    str(self.workshop_path) if self.workshop_path else "",
+                    str(self.local_mods_path),
+                ),
+                mod_path,
+            ))
 
+        mo_data = sync_helper._scan_mo_mods(mo_mods)
+        local_data = sync_helper._scan_local_mods()
+        workshop_data = sync_helper._scan_workshop_mods()
+        mod_status_map = sync_helper._finalize_sync_status(
+            mo_data, local_data, workshop_data
+        )
+        return mod_status_map
+
+
+class ScanHelper:
+    """扫描相关的辅助类，提供执行扫描任务的能力"""
+
+    def __init__(
+        self,
+        mods_root: Path,
+        workshop_path: Path | None = None,
+        local_mods_path: Path | None = None,
+    ):
+        super().__init__()
+        self.mods_root = mods_root
+        self.workshop_path = workshop_path
+        self.local_mods_path = local_mods_path
+
+    def _scan_mo_mods(self, mo_mod: list[tuple[MoModInfo, Path]]) -> list[MoModInfo]:
+        mo_mods: list[MoModInfo] = []
+
+        for mo_mod_info, mod_path in mo_mod:
             # legacy 信息
             legacy_isworkshop: bool | None = None
             legacy_id: str | None = None
@@ -98,11 +183,11 @@ class SyncManager:
                     legacy_isworkshop = False
                 else:
                     logger.warning(
-                        f"无法识别旧版 Mod {mod_name} 的 manifest 文件名格式: {legacy_manifest_file_name}"
+                        f"无法识别旧版 Mod {mo_mod_info.name} 的 manifest 文件名格式: {legacy_manifest_file_name}"
                     )
                 if legacy_id != legacy_manifest_file_name[1:-9]:
                     logger.warning(
-                        f"旧版 Mod {mod_name} 的 xml 和 manifest 文件 ID 不匹配: {legacy_id} vs {legacy_manifest_file_name[1:-9]}"
+                        f"旧版 Mod {mo_mod_info.name} 的 xml 和 manifest 文件 ID 不匹配: {legacy_id} vs {legacy_manifest_file_name[1:-9]}"
                     )
                 legacy_manifest = legacy_manifest_file.read_text(encoding="utf-8")
                 if not mo_mod_info.timeupdated:
@@ -135,7 +220,7 @@ class SyncManager:
 
     def _scan_local_mods(self) -> list[SourceModInfo]:
         local_mods: list[SourceModInfo] = []
-        if not self.local_mods_path.exists():
+        if not self.local_mods_path or not self.local_mods_path.exists():
             return local_mods
 
         with os.scandir(self.local_mods_path) as it:

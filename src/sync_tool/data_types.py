@@ -236,3 +236,18 @@ class ModSyncInfo2:
     source_info: SourceModInfo | None = None
     cached_pixmap1: QPixmap | None = None  # 缓存源图标
     cached_pixmap2: QPixmap | None = None  # 缓存目标图标
+
+    def set_sync_status(self, new_status: SyncStatus):
+        """更新同步状态并清除相关缓存"""
+        if self.mo_info.sync_status == new_status:
+            return  # 状态未改变，无需更新
+        self.mo_info.sync_status = new_status
+
+        if new_status == SyncStatus.SYNCED:
+            if self.source_info:
+                self.mo_info.timeupdated = self.source_info.timeupdated
+                self.mo_info.sync_status = SyncStatus.SYNCED
+            else:
+                raise ValueError("没有源模组信息，无法将状态设置为 SYNCED")
+        else:
+            raise ValueError("目前尚未支持设置为该状态.")

@@ -1,16 +1,21 @@
 """同步工具视图组件"""
 
+from PyQt6.QtCore import QModelIndex, Qt
 from PyQt6.QtWidgets import (
     QHeaderView,
+    QMenu,
     QTableView,
 )
 
+from .data_types import SyncStatus
+from .ui import SyncUI
 from .ui_config import COLUMNS, WidthType
 
 
 class CustomTableView(QTableView):
-    def __init__(self, parent=None):
+    def __init__(self, parent: SyncUI):
         super().__init__(parent)
+        self.parent_ui = parent
         # 记录每列的当前权重（如果是 stretch 类型）
         self.current_weights = {}
         self._lock_resize = False
@@ -132,3 +137,47 @@ class CustomTableView(QTableView):
                 self.setColumnWidth(last_idx, max(0, available_w - used_w))
 
         self._lock_resize = False
+
+    def contextMenuEvent(self, a0):
+        if not self.model():
+            return
+        if not a0:
+            return
+        index = self.indexAt(a0.pos())
+        if not index.isValid():
+            return
+
+        menu = QMenu(self)
+        set_synced_action = menu.addAction("设为[已就绪]")
+
+        if set_synced_action:
+            set_synced_action.triggered.connect(
+                lambda: self.on_set_status(index, SyncStatus.SYNCED)
+            )
+            set_synced_action.setWhatsThis("将此 Mod 标记为已就绪")
+
+        model = self.model()
+        if model:
+            data = model.data(index, Qt.ItemDataRole.UserRole)
+            if (
+                data
+                and set_synced_action
+                and data.mo_info.sync_status
+                not in [SyncStatus.UPDATEABLE, SyncStatus.SYNCABLE]
+            ):
+                set_synced_action.setEnabled(False)
+                set_synced_action.setWhatsThis(
+                    "只有可同步或可更新的 Mod 才能标记为已就绪"
+                )
+
+        menu.exec(a0.globalPos())
+
+    def on_set_status(self, index: QModelIndex, status: SyncStatus):
+        model = self.model()
+        if not model:
+            return
+        row = index.row()
+        data = model.data(index, Qt.ItemDataRole.UserRole)  # 获取当前行数据
+        self.parent_ui._manager.update_status(data, status)
+        self.parent_ui._update_action_button(row)
+        self.parent_ui._update_status_card(row)

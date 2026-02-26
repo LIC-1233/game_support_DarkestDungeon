@@ -26,15 +26,15 @@ from ..config import (
 from .constants import PLUGIN_NAME
 from .data_types import ModSyncInfo2, PostLoadAction, SyncStatus
 from .dialogs import SyncProgressDialog
+from .logic import SyncManager
 from .models import SyncTableModel
-from .views import CustomTableView
 from .workers import DataLoader
 
 
 # TODO: 目前 SyncUI 直接持有 SyncManager 和 DataLoader 的引用，后续可以考虑引入一个更清晰的 Controller 层来管理它们之间的交互，进一步解耦 UI 和业务逻辑。
 # TODO: 后续可以添加更多用户交互功能，比如右键菜单、批量操作、过滤搜索、Tooltips等等，目前先把核心功能做稳。
 class SyncUI(QWidget):
-    def __init__(self, organizer: mobase.IOrganizer, manager, parent=None):
+    def __init__(self, organizer: mobase.IOrganizer, manager: SyncManager, parent=None):
         super().__init__(parent=parent)
         self._organizer = organizer
         self._manager = manager
@@ -171,7 +171,9 @@ class SyncUI(QWidget):
         self.loading_label.setStyleSheet("font-size: 16px; color: #666;")
 
         # 创建自定义表格视图和模型
-        self.table = CustomTableView()
+        from .views import CustomTableView
+
+        self.table = CustomTableView(self)
         # 暂时不设置 Model，因为数据还没来
 
         # --- 样式美化核心区域 ---
