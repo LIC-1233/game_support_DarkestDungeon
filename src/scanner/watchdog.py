@@ -40,7 +40,7 @@ class ModFileEventHandler(FileSystemEventHandler):
             return "_overwrite", rel_str
         else:
             # 拆分第一级目录作为 mod_name
-            parts: list[str] = rel_str.split("/", 1)
+            parts: list[str] = rel_str.split(os.sep, 1)
             if len(parts) < 2:
                 return None, None  # 只是 Mod 根目录下的文件或目录，忽略
 
@@ -82,7 +82,7 @@ class ModFileEventHandler(FileSystemEventHandler):
                     if (
                         mod_name
                         and rel_path
-                        and rel_path.split("/")[0] in VALID_DIR_NAMES
+                        and rel_path.split(os.sep)[0] in VALID_DIR_NAMES
                     ):
                         if mod_name not in self.scanner.manifest_cache:
                             self.scanner.manifest_cache[mod_name] = {}
