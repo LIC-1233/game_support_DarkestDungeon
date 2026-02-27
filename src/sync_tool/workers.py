@@ -96,9 +96,6 @@ class SyncWorker(QThread):
 
     def _process_single_task(self, task: ModSyncInfo2):
         """处理单个同步任务的核心流程"""
-        if not task.source_info:
-            raise ValueError(f"任务信息不完整 ID: {task.id}")
-
         source_status = task.mo_info.sync_status
 
         # 1. 处理旧版升级 (OUTDATED)
@@ -108,6 +105,9 @@ class SyncWorker(QThread):
             ):
                 self._process_outdated_task(task)
             return
+
+        if not task.source_info:
+            raise ValueError(f"任务信息不完整 ID: {task.id}")
 
         # 2. 其他状态 (SYNCABLE/UPDATEABLE/SYNCED/SYNCFAILED) 走全量同步流程
         #   验证路径

@@ -172,7 +172,6 @@ class ScanHelper:
             if legacy_xml_files:
                 legacy_xml_file_name = legacy_xml_files[0].name
                 legacy_id = legacy_xml_file_name[0:-4]  # 去掉前缀和后缀
-
             if legacy_manifest_files:
                 legacy_manifest_file = legacy_manifest_files[0]
                 legacy_manifest_file_name = legacy_manifest_file.name
@@ -329,6 +328,10 @@ class ScanHelper:
             source_info = self._find_source_for_mo_mod(
                 mo_info, local_path_map, local_legacy_id_map, workshop_id_map
             )
+
+            self._update_mo_status(mo_info, source_info)
+            final_id = self._determine_mod_id(mo_info, source_info, id_gen)
+
             # 如果完全没有源信息且找不到源，跳过
             if not source_info and not self._has_basic_info(mo_info):
                 logger.info(f"跳过无任何源信息的 Mod: {mo_info.name}")
@@ -342,8 +345,6 @@ class ScanHelper:
                     used_local_paths.add(source_info.path)
 
             # 计算最终 ID 和 状态
-            final_id = self._determine_mod_id(mo_info, source_info, id_gen)
-            self._update_mo_status(mo_info, source_info)
             mod_sync_info_map.append(
                 ModSyncInfo2(id=final_id, mo_info=mo_info, source_info=source_info)
             )
@@ -425,19 +426,20 @@ class ScanHelper:
         # 默认设为 SYNCED，后续根据条件降级
         mo_info.sync_status = SyncStatus.SYNCED
 
-        if not source_info:
-            # 如果找不到源，可能需要设为 SYNCED
-            return
-
         # 逻辑 1: Legacy Mod 总是 OUTDATED
         if mo_info.legacy_id:
             mo_info.sync_status = SyncStatus.OUTDATED
             # 特殊处理：如果是工坊 Legacy，且 manifest 匹配，更新时间戳
             if (
                 mo_info.legacy_isworkshop
+                and source_info
                 and mo_info.legacy_manifest == source_info.manifest
             ):
                 mo_info.timeupdated = source_info.timeupdated
+            return
+
+        if not source_info:
+            # 如果找不到源，可能需要设为 SYNCED
             return
 
         # 逻辑 2: 检查更新 (时间戳比较)
