@@ -167,7 +167,7 @@ class Mapper:
                 regex_files = list((self.mod_path / mod_name).glob(regex))
                 for file in regex_files:
                     relative_path = file.relative_to(self.mod_path / mod_name)
-                    excluded_manifest_files.add(str(relative_path).replace(os.sep, "/"))
+                    excluded_manifest_files.add(str(relative_path))
                     mapping_file = self.data_path / relative_path
                     new_mapping_file = mapping_file.parent / (
                         f"999{index:03d}" + file.name
@@ -176,9 +176,7 @@ class Mapper:
                         mobase.Mapping(str(file), str(new_mapping_file), False)
                     )
                     new_relative_path = new_mapping_file.relative_to(self.data_path)
-                    new_relative_path_str = str(new_relative_path).replace(
-                        os.sep, "/"
-                    )  # 统一路径分隔符
+                    new_relative_path_str = str(new_relative_path)
                     self.manifest[new_relative_path_str] = os.path.getsize(file)
         self.excluded_manifest_files.update(excluded_manifest_files)
         logger.info(f"reordered files: {len(reorder_files_mapping)}")
@@ -205,13 +203,13 @@ class Mapper:
             )
             relative_path = f"trinkets/{file.name}"
             new_relative_path = f"trinkets/999{index:03d}{file.name}"
-            new_relative_path_str = new_relative_path.replace(os.sep, "/")
             self.excluded_manifest_files.add(str(relative_path))
-            self.manifest[new_relative_path_str] = os.path.getsize(file)
+            self.manifest[new_relative_path] = os.path.getsize(file)
             logger.debug(f"reorder trinket rarity file: {file} -> {new_mapping_file}")
         return result
 
     def to_modfiles(self, manifest: dict[str, int]):
         with open(self.overwrite_path / "modfiles.txt", "w+", encoding="utf-8") as f:
             for relative_path, size in manifest.items():
+                relative_path = relative_path.replace("\\", "/")
                 f.write(f"{relative_path} {size}\n")

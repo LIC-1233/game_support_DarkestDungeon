@@ -35,7 +35,6 @@ class ModFileEventHandler(FileSystemEventHandler):
         # 获取相对于 base_path 的路径字符串
         # +1 是为了去掉路径分隔符 (例如 / 或 \)
         rel_str: str = file_path_str[len(self.base_path_str) :].lstrip(os.sep)
-        rel_str = rel_str.replace(os.sep, "/")  # 统一路径分隔符
 
         if self.is_overwrite:
             return "_overwrite", rel_str
