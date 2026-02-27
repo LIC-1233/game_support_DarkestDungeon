@@ -43,16 +43,8 @@ class ModFileScanner:
         # 2. 启动 Watchdog
         self.observer = Observer()
         # 监听 mods 目录
-        mod_handler = ModFileEventHandler(self, self.mod_path, is_overwrite=False)
+        mod_handler = ModFileEventHandler(self, self.mod_path)
         self.observer.schedule(mod_handler, str(self.mod_path), recursive=True)
-
-        # 监听 overwrite 目录
-        overwrite_handler = ModFileEventHandler(
-            self, self.overwrite_path, is_overwrite=True
-        )
-        self.observer.schedule(
-            overwrite_handler, str(self.overwrite_path), recursive=True
-        )
 
         self.observer.start()
         logger.info("Watchdog observer started.")
@@ -137,16 +129,10 @@ class ModFileScanner:
 
         return True
 
-    @LogTimer("file scan (OS)")
-    def scan_os(self):
+    @LogTimer("mod file scan (OS)")
+    def scan_mod_os(self):
         # 临时缓存，避免频繁锁竞争，最后一次性 update
         local_cache = defaultdict(dict[str, int])
-
-        # 1. 扫描 Overwrite (视为一个名为 "_overwrite" 的特殊 MOD)
-        if self.overwrite_path.exists():
-            local_cache["_overwrite"] = self._scan_folder(
-                self.overwrite_path, self.overwrite_path
-            )
 
         # 2. 扫描 Mods 文件夹
         # 为了效率，先列出所有 MOD 文件夹，再单独扫描每个文件夹
@@ -177,6 +163,25 @@ class ModFileScanner:
 
         self._scan_complete_event.set()
         total_files = sum(len(v) for v in self.manifest_cache.values())
+        logger.info(f"Background scan completed. Total files: {total_files}")
+
+    @LogTimer("overwrite file scan (OS)")
+    def scan_overwrite_os(self):
+        # 临时缓存，避免频繁锁竞争，最后一次性 update
+        local_cache = defaultdict(dict[str, int])
+
+        # 扫描 Overwrite (视为一个名为 "_overwrite" 的特殊 MOD)
+        if self.overwrite_path.exists():
+            local_cache["_overwrite"] = self._scan_folder(
+                self.overwrite_path, self.overwrite_path
+            )
+
+        # 更新全局缓存
+        with self.manifest_lock:
+            self.manifest_cache.update(local_cache)
+
+        self._scan_complete_event.set()
+        total_files = sum(len(v) for v in local_cache.values())
         logger.info(f"Background scan completed. Total files: {total_files}")
 
     def _scan_folder(self, folder_path, base_path) -> dict[str, int]:

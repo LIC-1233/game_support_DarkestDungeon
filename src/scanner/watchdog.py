@@ -1,6 +1,5 @@
 import os
 from pathlib import Path
-from typing import Literal
 
 from watchdog.events import FileSystemEventHandler
 
@@ -14,17 +13,14 @@ class ModFileEventHandler(FileSystemEventHandler):
     监听文件变化并更新缓存
     """
 
-    def __init__(
-        self, scanner_instance: ModFileScanner, base_path: Path, is_overwrite=False
-    ) -> None:
+    def __init__(self, scanner_instance: ModFileScanner, base_path: Path) -> None:
         self.scanner: ModFileScanner = scanner_instance
         self.base_path: Path = base_path
         self.base_path_str = str(base_path)  # 预存字符串用于加速处理
-        self.is_overwrite: bool = is_overwrite
 
     def _get_mod_and_relpath(
         self, file_path_str: str
-    ) -> tuple[None, None] | tuple[Literal["_overwrite"], str] | tuple[str, str]:
+    ) -> tuple[None, None] | tuple[str, str]:
         """
         辅助函数：解析绝对路径字符串，返回 (mod_name, relative_path_str)
         """
@@ -36,18 +32,15 @@ class ModFileEventHandler(FileSystemEventHandler):
         # +1 是为了去掉路径分隔符 (例如 / 或 \)
         rel_str: str = file_path_str[len(self.base_path_str) :].lstrip(os.sep)
 
-        if self.is_overwrite:
-            return "_overwrite", rel_str
-        else:
-            # 拆分第一级目录作为 mod_name
-            parts: list[str] = rel_str.split(os.sep, 1)
-            if len(parts) < 2:
-                return None, None  # 只是 Mod 根目录下的文件或目录，忽略
+        # 拆分第一级目录作为 mod_name
+        parts: list[str] = rel_str.split(os.sep, 1)
+        if len(parts) < 2:
+            return None, None  # 只是 Mod 根目录下的文件或目录，忽略
 
-            mod_name: str = parts[0]
-            rel_path = parts[1]
+        mod_name: str = parts[0]
+        rel_path = parts[1]
 
-            return mod_name, rel_path
+        return mod_name, rel_path
 
     def _process_event(self, event_type, src_path, dest_path=None) -> None:
         if os.path.isdir(src_path):

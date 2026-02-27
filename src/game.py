@@ -51,7 +51,7 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
         if self.scanner.scan_tsk():
             pass
         else:
-            self.scanner.scan_os()
+            self.scanner.scan_mod_os()
         self.scanner._start_watchdog()
 
     def get_ordered_activated_mod_names(self) -> list[str]:
@@ -59,6 +59,7 @@ class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
         for i in self._organizer.modList().allModsByProfilePriority():
             if self._organizer.modList().state(i) & mobase.ModState.ACTIVE:
                 mod_names.append(i)
+        logger.debug(f"Ordered activated mod names: {len(mod_names)}")
         return mod_names
 
     def prerun_check(self, file: str, location, arguments: str) -> bool:

@@ -45,6 +45,7 @@ class Mapper:
         mappings += self.preload_static_resource()
 
         # 扫描所有 MOD 文件,任何要生成的文件需要在扫描之前生成,修改modfiles.txt的需要在扫描之后修改
+        self.game.scanner.scan_overwrite_os()
         self.manifest: dict[str, int] = self.build_manifest_from_layered_cache()
 
         mappings += self.reorder_files()
@@ -86,14 +87,15 @@ class Mapper:
                         merged_file.parent.mkdir(parents=True, exist_ok=True)
                         with open(merged_file, "w+", encoding="utf-8") as f:
                             f.write(json.dumps(result, ensure_ascii=False))
+                logger.info(f"merged same file json: {same_file_count}")
 
     @LogTimer("merging same file darkest")
     def merge_same_file_darkest(self) -> None:
-        same_file_count = 0
         for source in SAME_TO_MERGE_DARKEST:
             for file in self.overwrite_path.glob(source):
                 file.unlink()
         for source in SAME_TO_MERGE_DARKEST:
+            same_file_count = 0
             relative_path_file: dict[Path, list[Path]] = defaultdict(list)
             for mod_name in self.mod_names:
                 for file in (self.mod_path / mod_name).glob(source):
@@ -115,7 +117,7 @@ class Mapper:
                                 content = file.read_text(encoding=results.encoding)
                                 f.write(content + "\n")
 
-        logger.info(f"merged same file darkest: {same_file_count}")
+            logger.info(f"merged same file darkest: {same_file_count}")
 
     @LogTimer("preloading static resource")
     def preload_static_resource(self):
@@ -149,11 +151,17 @@ class Mapper:
                 # 直接从缓存字典取，无需任何路径计算
                 mod_files = self.scanner.manifest_cache.get(mod_name)
                 if mod_files:
+                    logger.debug(
+                        f"Adding files from mod '{mod_name}' to manifest: {len(mod_files)} files"
+                    )
                     final_manifest.update(mod_files)
 
             # 2. 最后合并 Overwrite (最高优先级)
             overwrite_files = self.scanner.manifest_cache.get("_overwrite")
             if overwrite_files:
+                logger.debug(
+                    f"Adding files from Overwrite to manifest: {len(overwrite_files)} files"
+                )
                 final_manifest.update(overwrite_files)
 
         return final_manifest
