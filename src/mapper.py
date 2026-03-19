@@ -220,4 +220,6 @@ class Mapper:
         with open(self.overwrite_path / "modfiles.txt", "w+", encoding="utf-8") as f:
             for relative_path, size in manifest.items():
                 relative_path = relative_path.replace("\\", "/")
+                if not relative_path.isascii():
+                    continue
                 f.write(f"{relative_path} {size}\n")
