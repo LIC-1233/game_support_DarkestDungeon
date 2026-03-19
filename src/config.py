@@ -65,6 +65,7 @@ REORDER_FILES = [
     "inventory/*inventory.system_configs.darkest",
     "effects/*.effects.darkest",
     "localization/*.loc2",
+    "shared/*.rules.json",
 ]
 
 SYNC_TOOL_TABLE_STYLE = """
