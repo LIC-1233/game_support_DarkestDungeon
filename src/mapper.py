@@ -26,8 +26,8 @@ class Mapper:
         self.json_merger = game.json_merger
         self.mod_names = game.get_ordered_activated_mod_names()
         self.gamePath = game._gamePath
-        self.overwrite_path = game.overwrite_path
-        self.mod_path = game.mod_path
+        self.overwrite_path = Path(game._organizer.overwritePath())
+        self.mod_path = Path(game._organizer.modsPath())
         self.data_path = Path(game.dataDirectory().absolutePath())
         self.excluded_manifest_files: set[str] = set()
         return

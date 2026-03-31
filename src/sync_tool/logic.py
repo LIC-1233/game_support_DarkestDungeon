@@ -44,15 +44,22 @@ class IdGenerator:
 class SyncManager:
     def __init__(self, organizer: mobase.IOrganizer):
         self._organizer = organizer
-        self.game_path = Path(
-            Registry.get(DarkestDungeonGame).gameDirectory().absolutePath()
-        )
-        self.mods_root = Path(self._organizer.modsPath())
-        self.local_mods_path = self.game_path / "mods"
-        self.workshop_path = None
-        workshop_path = find_workshop_path().get(DarkestDungeonGameBasic.GameSteamId)
-        if workshop_path:
-            self.workshop_path = workshop_path.resolve()
+
+    @property
+    def mods_root(self) -> Path:
+        return Path(self._organizer.modsPath())
+
+    @property
+    def game_path(self) -> Path:
+        return Path(Registry.get(DarkestDungeonGame).gameDirectory().absolutePath())
+
+    @property
+    def local_mods_path(self) -> Path:
+        return self.game_path / "mods"
+
+    @property
+    def workshop_path(self) -> Path | None:
+        return find_workshop_path().get(DarkestDungeonGameBasic.GameSteamId)
 
     def update_status(self, mod_info: ModSyncInfo2, new_status: SyncStatus):
         """在主线程安全地更新 Mod 的同步状态"""

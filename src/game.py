@@ -16,8 +16,6 @@ from .utils.logger import LogTimer, logger
 
 @managed
 class DarkestDungeonGame(DarkestDungeonGameBasic, mobase.IPluginFileMapper):
-    overwrite_path: Path
-
     def __init__(self):
         super().__init__()
         mobase.IPluginFileMapper.__init__(self)
