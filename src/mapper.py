@@ -169,24 +169,46 @@ class Mapper:
     @LogTimer("reordering files")
     def reorder_files(self):
         reorder_files_mapping: list[mobase.Mapping] = []
-        excluded_manifest_files: set[str] = set()
-        for regex in REORDER_FILES:
-            for index, mod_name in enumerate(self.mod_names):
-                regex_files = list((self.mod_path / mod_name).glob(regex))
+        paths = [self.mod_path / name for name in self.mod_names] + [
+            self.overwrite_path
+        ]
+        for reoder_file in REORDER_FILES:
+            regex = reoder_file.regex
+            is_reorder_all = reoder_file.is_reorder_all
+            relative_path_real_path: dict[str, list[Path]] = defaultdict(list)
+            relative_path_mapping: dict[str, list[mobase.Mapping]] = defaultdict(list)
+            relative_path_manifest: dict[str, list[dict[str, int]]] = defaultdict(list)
+            for index, mod_path in enumerate(paths):
+                regex_files = list(mod_path.glob(regex))
                 for file in regex_files:
-                    relative_path = file.relative_to(self.mod_path / mod_name)
-                    excluded_manifest_files.add(str(relative_path))
+                    relative_path = str(file.relative_to(mod_path))
+                    relative_path_real_path[relative_path].append(file)
                     mapping_file = self.data_path / relative_path
                     new_mapping_file = mapping_file.parent / (
                         f"999{index:03d}" + file.name
                     )
-                    reorder_files_mapping.append(
+                    relative_path_mapping[relative_path].append(
                         mobase.Mapping(str(file), str(new_mapping_file), False)
                     )
                     new_relative_path = new_mapping_file.relative_to(self.data_path)
                     new_relative_path_str = str(new_relative_path)
+                    relative_path_manifest[relative_path].append({
+                        new_relative_path_str: os.path.getsize(file)
+                    })
                     self.manifest[new_relative_path_str] = os.path.getsize(file)
-        self.excluded_manifest_files.update(excluded_manifest_files)
+
+            if is_reorder_all:
+                for mappings in relative_path_mapping.values():
+                    reorder_files_mapping += mappings
+                for manifests in relative_path_manifest.values():
+                    for manifest in manifests:
+                        self.manifest.update(manifest)
+            else:
+                for mappings in relative_path_mapping.values():
+                    reorder_files_mapping.append(mappings[-1])
+                for manifests in relative_path_manifest.values():
+                    self.manifest.update(manifests[-1])
+            self.excluded_manifest_files.update(relative_path_real_path.keys())
         logger.info(f"reordered files: {len(reorder_files_mapping)}")
         return reorder_files_mapping
 

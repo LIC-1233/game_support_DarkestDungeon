@@ -5,6 +5,7 @@ from PyQt6.QtCore import QDir, QFileInfo, QStandardPaths
 from PyQt6.QtGui import QIcon
 
 from .save import DarkestDungeonSaveGame
+from .utils.logger import logger
 from .utils.steam_utils import find_steam_path
 
 
@@ -98,9 +99,10 @@ class DarkestDungeonGameBasic(mobase.IPluginGame):
             full_path = self.gameDirectory().absoluteFilePath(path)
             if Path(full_path).exists():
                 return path
-        raise FileNotFoundError(
+        logger.error(
             f"Binary file not found in any of the expected paths: {possible_paths}"
         )
+        return possible_paths[0]
 
     def executables(self) -> list[mobase.ExecutableInfo]:
         game_name = self.gameName()

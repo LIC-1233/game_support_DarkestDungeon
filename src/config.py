@@ -1,6 +1,14 @@
+from dataclasses import dataclass
 from pathlib import Path
 
 from .utils.json_merger import mergeFile_regex_data
+
+
+@dataclass
+class reorder_data:
+    regex: str
+    is_reorder_all: bool
+
 
 VALID_DIR_NAMES = {
     "activity_log",
@@ -60,12 +68,13 @@ SAME_TO_MERGE_JSON = [
 
 SAME_TO_MERGE_DARKEST = ["colours/*.colours.darkest"]
 
-REORDER_FILES = [
-    "campaign/town/provision/*layout.darkest",
-    "inventory/*inventory.system_configs.darkest",
-    "effects/*.effects.darkest",
-    "localization/*.loc2",
-    "shared/*.rules.json",
+REORDER_FILES: list[reorder_data] = [
+    reorder_data("campaign/town/provision/*layout.darkest", True),
+    reorder_data("inventory/*inventory.system_configs.darkest", True),
+    reorder_data("effects/*.effects.darkest", True),
+    reorder_data("localization/*.loc2", True),
+    reorder_data("shared/*.rules.json", True),
+    reorder_data("shared/quirk/*quirk_library.json", False),
 ]
 
 SYNC_TOOL_TABLE_STYLE = """
