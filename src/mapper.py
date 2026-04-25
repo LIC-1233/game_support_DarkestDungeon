@@ -172,9 +172,9 @@ class Mapper:
         paths = [self.mod_path / name for name in self.mod_names] + [
             self.overwrite_path
         ]
-        for reoder_file in REORDER_FILES:
-            regex = reoder_file.regex
-            is_reorder_all = reoder_file.is_reorder_all
+        for reorder_file in REORDER_FILES:
+            regex = reorder_file.regex
+            is_reorder_all = reorder_file.is_reorder_all
             relative_path_real_path: dict[str, list[Path]] = defaultdict(list)
             relative_path_mapping: dict[str, list[mobase.Mapping]] = defaultdict(list)
             relative_path_manifest: dict[str, list[dict[str, int]]] = defaultdict(list)
@@ -195,7 +195,6 @@ class Mapper:
                     relative_path_manifest[relative_path].append({
                         new_relative_path_str: os.path.getsize(file)
                     })
-                    self.manifest[new_relative_path_str] = os.path.getsize(file)
 
             if is_reorder_all:
                 for mappings in relative_path_mapping.values():
