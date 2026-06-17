@@ -1,5 +1,7 @@
 """同步工具视图组件"""
 
+from typing import TYPE_CHECKING
+
 from PyQt6.QtCore import QModelIndex, Qt
 from PyQt6.QtWidgets import (
     QHeaderView,
@@ -8,12 +10,14 @@ from PyQt6.QtWidgets import (
 )
 
 from .data_types import SyncStatus
-from .ui import SyncUI
 from .ui_config import COLUMNS, WidthType
+
+if TYPE_CHECKING:
+    from .ui import SyncUI
 
 
 class CustomTableView(QTableView):
-    def __init__(self, parent: SyncUI):
+    def __init__(self, parent: "SyncUI"):
         super().__init__(parent)
         self.parent_ui = parent
         # 记录每列的当前权重（如果是 stretch 类型）
@@ -176,8 +180,6 @@ class CustomTableView(QTableView):
         model = self.model()
         if not model:
             return
-        row = index.row()
         data = model.data(index, Qt.ItemDataRole.UserRole)  # 获取当前行数据
         self.parent_ui._manager.update_status(data, status)
-        self.parent_ui._update_action_button(row)
-        self.parent_ui._update_status_card(row)
+        self.parent_ui._refresh_source_row(index, status_changed=True)
