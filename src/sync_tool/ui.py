@@ -1,7 +1,7 @@
 """同步工具主窗口"""
 
 import mobase
-from PyQt6.QtCore import QModelIndex, Qt
+from PyQt6.QtCore import QModelIndex, QTimer, Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -41,6 +41,7 @@ class SyncUI(QWidget):
         self._pending_action = PostLoadAction.NONE
         self.model: SyncTableModel | None = None
         self.proxy_model: SyncFilterProxyModel | None = None
+        self._widget_refresh_pending = False
 
         self.setWindowTitle("DD Mod Sync Tool")
         self.resize(1200, 700)
@@ -169,7 +170,11 @@ class SyncUI(QWidget):
             Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
         )
         header.setFixedHeight(40)
-        header.sortIndicatorChanged.connect(lambda *_: self._rebuild_visible_row_widgets())
+        header.sortIndicatorChanged.connect(lambda *_: self._schedule_visible_row_widget_rebuild())
+
+        scroll_bar = table.verticalScrollBar()
+        assert scroll_bar is not None
+        scroll_bar.valueChanged.connect(lambda _: self._schedule_visible_row_widget_rebuild())
 
         vertical_header = table.verticalHeader()
         assert vertical_header is not None
@@ -237,15 +242,19 @@ class SyncUI(QWidget):
         self.proxy_model = SyncFilterProxyModel(self)
         self.proxy_model.setSourceModel(self.model)
         self.proxy_model.set_filter_text(self.search_input.text())
-        self.proxy_model.layoutChanged.connect(self._rebuild_visible_row_widgets)
-        self.proxy_model.rowsInserted.connect(lambda *_: self._rebuild_visible_row_widgets())
-        self.proxy_model.rowsRemoved.connect(lambda *_: self._rebuild_visible_row_widgets())
-        self.proxy_model.modelReset.connect(self._rebuild_visible_row_widgets)
+        self.proxy_model.layoutChanged.connect(self._schedule_visible_row_widget_rebuild)
+        self.proxy_model.rowsInserted.connect(
+            lambda *_: self._schedule_visible_row_widget_rebuild()
+        )
+        self.proxy_model.rowsRemoved.connect(
+            lambda *_: self._schedule_visible_row_widget_rebuild()
+        )
+        self.proxy_model.modelReset.connect(self._schedule_visible_row_widget_rebuild)
 
         self.table.setModel(self.proxy_model)
         self.table.apply_stretch_layout()
         self._set_loading_state(False)
-        self._rebuild_visible_row_widgets()
+        self._schedule_visible_row_widget_rebuild()
 
         if self._pending_action == PostLoadAction.SYNC_ALL:
             self._process_pending_sync(data)
@@ -260,7 +269,7 @@ class SyncUI(QWidget):
         if not self.proxy_model:
             return
         self.proxy_model.set_filter_text(text)
-        self._rebuild_visible_row_widgets()
+        self._schedule_visible_row_widget_rebuild()
 
     def _process_pending_sync(self, data: list[ModSyncInfo2]):
         syncable_tasks = [
@@ -298,10 +307,11 @@ class SyncUI(QWidget):
         dlg.start_sync(tasks, self._organizer)
 
         if dlg.exec() == QDialog.DialogCode.Accepted and self.model:
+            self.model.invalidate_filter_cache()
             self.model.layoutChanged.emit()
             if self.proxy_model:
                 self.proxy_model.invalidate()
-            self._rebuild_visible_row_widgets()
+            self._schedule_visible_row_widget_rebuild()
 
     def _on_auto_sync_toggled(self, checked: bool):
         """当自动同步勾选框状态改变时触发"""
@@ -341,19 +351,53 @@ class SyncUI(QWidget):
             self.proxy_model.invalidate()
             proxy_index = self._map_from_source(self.model.index(source_row, 0))
             if not proxy_index.isValid():
-                self._rebuild_visible_row_widgets()
+                self._schedule_visible_row_widget_rebuild()
                 return
 
         self._update_action_button(proxy_index.row())
         self._update_status_card(proxy_index.row())
 
+    def _schedule_visible_row_widget_rebuild(self):
+        if self._widget_refresh_pending:
+            return
+        self._widget_refresh_pending = True
+        QTimer.singleShot(0, self._rebuild_visible_row_widgets)
+
     def _rebuild_visible_row_widgets(self):
+        self._widget_refresh_pending = False
         if not self.model or not self.proxy_model:
             return
 
-        for proxy_row in range(self.proxy_model.rowCount()):
+        for proxy_row in self._visible_proxy_rows():
             self._update_action_button(proxy_row)
             self._update_status_card(proxy_row)
+
+    def _visible_proxy_rows(self) -> range:
+        if not self.proxy_model:
+            return range(0)
+
+        row_count = self.proxy_model.rowCount()
+        if row_count == 0:
+            return range(0)
+
+        viewport = self.table.viewport()
+        if viewport is None:
+            return range(0, row_count)
+
+        first_row = self.table.rowAt(0)
+        if first_row < 0:
+            first_row = 0
+
+        last_row = self.table.rowAt(max(0, viewport.height() - 1))
+        if last_row < 0:
+            default_height = self.table.verticalHeader().defaultSectionSize()
+            visible_rows = max(1, viewport.height() // max(1, default_height) + 1)
+            last_row = min(row_count - 1, first_row + visible_rows)
+
+        buffer_rows = 4
+        start = max(0, first_row - buffer_rows)
+        stop = min(row_count, last_row + buffer_rows + 1)
+        return range(start, stop)
 
     def _map_from_source(self, source_index: QModelIndex) -> QModelIndex:
         if not self.proxy_model or not source_index.isValid():

@@ -42,6 +42,7 @@ class SyncTableModel(QAbstractTableModel):
         super().__init__(parent)
         self._data = data
         self._headers = [col.header for col in COLUMNS]
+        self._filter_text_cache: list[str | None] = [None] * len(data)
 
         # 图标异步加载相关
         self._thread_pool: QThreadPool = QThreadPool.globalInstance()  # type: ignore[assignment]
@@ -155,12 +156,39 @@ class SyncTableModel(QAbstractTableModel):
             if column.field in fields
         ]
 
+    def filter_text(self, row: int) -> str:
+        """返回已经 casefold 的搜索文本，避免过滤时重复拼接路径字符串。"""
+        if row < 0 or row >= len(self._data):
+            return ""
+
+        cached = self._filter_text_cache[row]
+        if cached is not None:
+            return cached
+
+        cached = "\n".join(self.filter_text_values(row)).casefold()
+        self._filter_text_cache[row] = cached
+        return cached
+
+    def invalidate_filter_cache(self, row: int | None = None):
+        if row is None:
+            self._filter_text_cache = [None] * len(self._data)
+            return
+
+        if 0 <= row < len(self._filter_text_cache):
+            self._filter_text_cache[row] = None
+
     def sort_value(self, row: int, column_index: int):
         if row < 0 or row >= len(self._data):
             return ""
 
         column = COLUMNS[column_index]
         item = self._data[row]
+        if column.field == "id":
+            raw_id = item.id
+            id_text = "" if raw_id is None else str(raw_id).strip()
+            if not id_text or not id_text.isdigit():
+                return (1, 0)
+            return (0, int(id_text))
         if column.field == "status":
             return STATUS_SORT_PRIORITY.get(item.mo_info.sync_status, 999)
         return self.display_text(row, column_index).casefold()
@@ -220,6 +248,7 @@ class SyncTableModel(QAbstractTableModel):
         item = self._data[row]
         item.cached_pixmap1 = None
         item.cached_pixmap2 = None
+        self.invalidate_filter_cache(row)
 
         # 发送 dataChanged 信号，通知 View 重新请求该行数据
         top_left = self.index(row, 0)
@@ -269,10 +298,7 @@ class SyncFilterProxyModel(QSortFilterProxyModel):
         if not isinstance(model, SyncTableModel):
             return True
 
-        return any(
-            self._filter_text in value.casefold()
-            for value in model.filter_text_values(source_row)
-        )
+        return self._filter_text in model.filter_text(source_row)
 
     def lessThan(self, left: QModelIndex, right: QModelIndex) -> bool:
         column = left.column()
