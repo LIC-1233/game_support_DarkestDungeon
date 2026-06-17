@@ -9,6 +9,7 @@ wheels/
 # Virtual environments
 .venv
 lib
+.trae
 
 # Vscode
 .vscode
