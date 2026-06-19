@@ -3,6 +3,7 @@
 from PyQt6.QtCore import (
     QAbstractTableModel,
     QModelIndex,
+    QSortFilterProxyModel,
     Qt,
     QThreadPool,
 )
@@ -12,6 +13,23 @@ from ..utils.image_utils import make_pixmap_grayscale
 from .data_types import ModSyncInfo2, SyncStatus
 from .ui_config import COLUMNS, ColumnType
 from .workers import IconLoaderRunnable, IconLoaderSignals
+
+
+STATUS_LABELS = {
+    SyncStatus.SYNCABLE: "待同步",
+    SyncStatus.UPDATEABLE: "有更新",
+    SyncStatus.OUTDATED: "旧版本",
+    SyncStatus.SYNCED: "已就绪",
+    SyncStatus.SYNCFAILED: "失败",
+}
+
+STATUS_SORT_PRIORITY = {
+    SyncStatus.SYNCABLE: 0,
+    SyncStatus.UPDATEABLE: 1,
+    SyncStatus.OUTDATED: 2,
+    SyncStatus.SYNCFAILED: 3,
+    SyncStatus.SYNCED: 4,
+}
 
 
 class SyncTableModel(QAbstractTableModel):
@@ -24,6 +42,7 @@ class SyncTableModel(QAbstractTableModel):
         super().__init__(parent)
         self._data = data
         self._headers = [col.header for col in COLUMNS]
+        self._filter_text_cache: list[str | None] = [None] * len(data)
 
         # 图标异步加载相关
         self._thread_pool: QThreadPool = QThreadPool.globalInstance()  # type: ignore[assignment]
@@ -106,6 +125,74 @@ class SyncTableModel(QAbstractTableModel):
 
         return None
 
+    def display_text(self, row: int, column_index: int) -> str:
+        """返回用于显示、搜索和排序的稳定文本。"""
+        if row < 0 or row >= len(self._data):
+            return ""
+
+        item = self._data[row]
+        column = COLUMNS[column_index]
+        is_target_side = "2" in column.field
+
+        if column.field == "status":
+            return STATUS_LABELS.get(item.mo_info.sync_status, item.mo_info.sync_status.name)
+
+        if column.col_type in [ColumnType.ACTION, ColumnType.ICON]:
+            return ""
+
+        value = column.value_getter(item)
+        if value is None:
+            if is_target_side and item.mo_info.sync_status == SyncStatus.SYNCABLE:
+                return "(等待同步...)"
+            return ""
+        return str(value)
+
+    def filter_text_values(self, row: int) -> list[str]:
+        """返回全局搜索需要匹配的文字列。"""
+        fields = {"id", "status", "name1", "path1", "name2", "path2"}
+        return [
+            self.display_text(row, column_index)
+            for column_index, column in enumerate(COLUMNS)
+            if column.field in fields
+        ]
+
+    def filter_text(self, row: int) -> str:
+        """返回已经 casefold 的搜索文本，避免过滤时重复拼接路径字符串。"""
+        if row < 0 or row >= len(self._data):
+            return ""
+
+        cached = self._filter_text_cache[row]
+        if cached is not None:
+            return cached
+
+        cached = "\n".join(self.filter_text_values(row)).casefold()
+        self._filter_text_cache[row] = cached
+        return cached
+
+    def invalidate_filter_cache(self, row: int | None = None):
+        if row is None:
+            self._filter_text_cache = [None] * len(self._data)
+            return
+
+        if 0 <= row < len(self._filter_text_cache):
+            self._filter_text_cache[row] = None
+
+    def sort_value(self, row: int, column_index: int):
+        if row < 0 or row >= len(self._data):
+            return ""
+
+        column = COLUMNS[column_index]
+        item = self._data[row]
+        if column.field == "id":
+            raw_id = item.id
+            id_text = "" if raw_id is None else str(raw_id).strip()
+            if not id_text or not id_text.isdigit():
+                return (1, 0)
+            return (0, int(id_text))
+        if column.field == "status":
+            return STATUS_SORT_PRIORITY.get(item.mo_info.sync_status, 999)
+        return self.display_text(row, column_index).casefold()
+
     def _submit_icon_load(self, row: int, icon_path, is_target_side: bool):
         """提交异步图标加载任务"""
         key = (row, is_target_side)
@@ -161,6 +248,7 @@ class SyncTableModel(QAbstractTableModel):
         item = self._data[row]
         item.cached_pixmap1 = None
         item.cached_pixmap2 = None
+        self.invalidate_filter_cache(row)
 
         # 发送 dataChanged 信号，通知 View 重新请求该行数据
         top_left = self.index(row, 0)
@@ -181,3 +269,49 @@ class SyncTableModel(QAbstractTableModel):
 
     def flags(self, index):
         return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+
+
+class SyncFilterProxyModel(QSortFilterProxyModel):
+    """同步工具表格的排序和全局搜索代理模型。"""
+
+    FILTERABLE_FIELDS = {"id", "status", "name1", "path1", "name2", "path2"}
+    SORTABLE_FIELDS = {"id", "status", "name1", "path1", "name2", "path2"}
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._filter_text = ""
+        self.setDynamicSortFilter(True)
+        self.setFilterCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+
+    def set_filter_text(self, text: str):
+        normalized = text.strip().casefold()
+        if self._filter_text == normalized:
+            return
+        self._filter_text = normalized
+        self.invalidateFilter()
+
+    def filterAcceptsRow(self, source_row: int, source_parent: QModelIndex) -> bool:
+        if not self._filter_text:
+            return True
+
+        model = self.sourceModel()
+        if not isinstance(model, SyncTableModel):
+            return True
+
+        return self._filter_text in model.filter_text(source_row)
+
+    def lessThan(self, left: QModelIndex, right: QModelIndex) -> bool:
+        column = left.column()
+        if column < 0 or column >= len(COLUMNS):
+            return False
+
+        if COLUMNS[column].field not in self.SORTABLE_FIELDS:
+            return False
+
+        model = self.sourceModel()
+        if not isinstance(model, SyncTableModel):
+            return super().lessThan(left, right)
+
+        left_value = model.sort_value(left.row(), column)
+        right_value = model.sort_value(right.row(), column)
+        return left_value < right_value

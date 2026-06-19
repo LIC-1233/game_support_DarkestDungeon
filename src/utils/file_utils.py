@@ -9,7 +9,7 @@ def get_local_mod_last_mtime(path: Path) -> int:
     max_mtime = 0
     try:
         for entry in os.scandir(path):
-            if entry.is_file() and entry.name.split(".") != "manifest":
+            if entry.is_file() and not entry.name.endswith(".manifest"):
                 # 仅对比秒级即可，ns 可能会因文件系统差异导致误判更新
                 max_mtime = max(max_mtime, int(entry.stat().st_mtime))
             elif (
