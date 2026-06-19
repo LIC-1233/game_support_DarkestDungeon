@@ -42,6 +42,7 @@ class SyncUI(QWidget):
         self.model: SyncTableModel | None = None
         self.proxy_model: SyncFilterProxyModel | None = None
         self._widget_refresh_pending = False
+        self._loader_generation = 0
 
         self.setWindowTitle("DD Mod Sync Tool")
         self.resize(1200, 700)
@@ -203,7 +204,9 @@ class SyncUI(QWidget):
         self.btn_clear_filter.setEnabled(not loading)
 
     def _start_loader(self):
-        self.loader = DataLoader(self._manager)
+        self._loader_generation += 1
+        scan_context = self._manager.create_scan_context()
+        self.loader = DataLoader(self._loader_generation, scan_context)
         self.loader.data_loaded.connect(self.on_data_loaded)
         self.loader.start()
 
@@ -230,6 +233,7 @@ class SyncUI(QWidget):
         self._set_loading_state(True)
 
         if hasattr(self, "loader") and self.loader.isRunning():
+            self.loader.requestInterruption()
             try:
                 self.loader.data_loaded.disconnect(self.on_data_loaded)
             except TypeError:
@@ -237,7 +241,10 @@ class SyncUI(QWidget):
 
         self._start_loader()
 
-    def on_data_loaded(self, data: list[ModSyncInfo2]):
+    def on_data_loaded(self, generation: int, data: list[ModSyncInfo2]):
+        if generation != self._loader_generation:
+            return
+
         self.model = SyncTableModel(data)
         self.proxy_model = SyncFilterProxyModel(self)
         self.proxy_model.setSourceModel(self.model)

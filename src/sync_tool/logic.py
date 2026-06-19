@@ -1,6 +1,7 @@
 import os
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import mobase
@@ -25,6 +26,14 @@ from .data_types import (
     SourceModInfo,
     SyncStatus,
 )
+
+
+@dataclass
+class ScanContext:
+    mods_root: Path
+    workshop_path: Path | None
+    local_mods_path: Path
+    mo_mods: list[tuple[MoModInfo, Path]]
 
 
 class IdGenerator:
@@ -113,14 +122,10 @@ class SyncManager:
         except Exception as e:
             raise ValueError(f"Error saving settings for {mod_name}: {e}")
 
-    def scan_all_mods(self) -> list[ModSyncInfo2]:
-        sync_helper = ScanHelper(
-            mods_root=self.mods_root,
-            workshop_path=self.workshop_path,
-            local_mods_path=self.local_mods_path,
-        )
-
+    def create_scan_context(self) -> ScanContext:
         # 所有与mobase的交互必需在主线程调用
+        workshop_path = self.workshop_path
+        local_mods_path = self.local_mods_path
         mod_list = self._organizer.modList()
         mo_mods: list[tuple[MoModInfo, Path]] = []
         for mod_name in mod_list.allMods():
@@ -133,19 +138,30 @@ class SyncManager:
             mo_mods.append((
                 MoModInfo.from_plugin_settings(
                     mod_interface,
-                    str(self.workshop_path) if self.workshop_path else "",
-                    str(self.local_mods_path),
+                    str(workshop_path) if workshop_path else "",
+                    str(local_mods_path),
                 ),
                 mod_path,
             ))
 
-        mo_data = sync_helper._scan_mo_mods(mo_mods)
-        local_data = sync_helper._scan_local_mods()
-        workshop_data = sync_helper._scan_workshop_mods()
-        mod_status_map = sync_helper._finalize_sync_status(
-            mo_data, local_data, workshop_data
+        return ScanContext(
+            mods_root=self.mods_root,
+            workshop_path=workshop_path,
+            local_mods_path=local_mods_path,
+            mo_mods=mo_mods,
         )
-        return mod_status_map
+
+    def scan_all_mods(self) -> list[ModSyncInfo2]:
+        return self.scan_from_context(self.create_scan_context())
+
+    @staticmethod
+    def scan_from_context(context: ScanContext) -> list[ModSyncInfo2]:
+        sync_helper = ScanHelper(
+            mods_root=context.mods_root,
+            workshop_path=context.workshop_path,
+            local_mods_path=context.local_mods_path,
+        )
+        return sync_helper.scan(context.mo_mods)
 
 
 class ScanHelper:
@@ -161,6 +177,12 @@ class ScanHelper:
         self.mods_root = mods_root
         self.workshop_path = workshop_path
         self.local_mods_path = local_mods_path
+
+    def scan(self, mo_mods: list[tuple[MoModInfo, Path]]) -> list[ModSyncInfo2]:
+        mo_data = self._scan_mo_mods(mo_mods)
+        local_data = self._scan_local_mods()
+        workshop_data = self._scan_workshop_mods()
+        return self._finalize_sync_status(mo_data, local_data, workshop_data)
 
     def _scan_mo_mods(self, mo_mod: list[tuple[MoModInfo, Path]]) -> list[MoModInfo]:
         mo_mods: list[MoModInfo] = []

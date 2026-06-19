@@ -12,7 +12,7 @@ from .constants import (
     LEGACY_XML_PATTERN,
 )
 from .data_types import ModSyncInfo2, MoModInfo, SyncStatus
-from .logic import SyncManager
+from .logic import ScanContext, SyncManager
 
 
 class ModCreationContext:
@@ -244,16 +244,13 @@ class SyncWorker(QThread):
 
         if status in [SyncStatus.UPDATEABLE, SyncStatus.SYNCED, SyncStatus.SYNCFAILED]:
             # === 更新模式 ===
-            logger_worker.debug(f"准备清理 Mod: {mod_name} (状态: {status.name})")
+            logger_worker.debug(f"准备更新 Mod: {mod_name} (状态: {status.name})")
 
             mod_path = task.mo_info.path
             if not mod_path or not mod_path.exists():
                 raise FileNotFoundError(f"目标 Mod 路径不存在: {mod_path}")
 
-            self.status_msg.emit(f"正在清理旧文件: {mod_name}")
-            logger_worker.debug(f"开始清理 {mod_name}: {mod_path}")
-            self._clean_destination_folder(mod_path)
-            logger_worker.debug(f"清理完成 {mod_name}: {mod_path}")
+            self.status_msg.emit(f"正在准备更新: {mod_name}")
             return mod_name, mod_path
 
         else:
@@ -278,22 +275,6 @@ class SyncWorker(QThread):
                 return ctx.created_name, ctx.created_path
             else:
                 raise RuntimeError(f"Mod 创建失败: {ctx.error_msg}")
-
-    def _clean_destination_folder(self, dst: Path):
-        """清理目标文件夹，保留 meta.ini"""
-        if not dst.exists():
-            return
-
-        for item in dst.iterdir():
-            if item.name.lower() == "meta.ini":
-                continue
-            try:
-                if item.is_file():
-                    item.unlink()
-                elif item.is_dir():
-                    shutil.rmtree(item)
-            except OSError as e:
-                logger_worker.warning(f"无法删除 {item}: {e}")
 
     def _initial_save_new_mod(self, ctx: ModCreationContext, task: ModSyncInfo2):
         """新 Mod 创建后的初始保存"""
@@ -336,14 +317,19 @@ class SyncWorker(QThread):
             total_files = len(all_files)
             self.progress_current.emit(0, total_files)
 
-            # 2. 创建目标根目录
+            # 2. 创建目标根目录和临时目录。先完整复制到临时目录，避免目标目录半同步。
             if not dst.exists():
                 dst.mkdir(parents=True, exist_ok=True)
+            staging_dir = dst.parent / f".{dst.name}.sync_tmp"
+            if staging_dir.exists():
+                shutil.rmtree(staging_dir)
+            staging_dir.mkdir(parents=True, exist_ok=True)
 
             # 3. 开始复制
             last_emit_time = 0
             for file_idx, file_path in enumerate(all_files):
                 if self._check_cancel():
+                    shutil.rmtree(staging_dir, ignore_errors=True)
                     return False
 
                 # 计算相对路径，以便在目标处保持结构
@@ -353,9 +339,9 @@ class SyncWorker(QThread):
                     or rel_path == Path("preview_icon.png")
                     or rel_path == Path("project.xml")
                 ):
-                    target_file = dst / f"{rel_path.name}.mohidden"
+                    target_file = staging_dir / f"{rel_path.name}.mohidden"
                 else:
-                    target_file = dst / rel_path
+                    target_file = staging_dir / rel_path
 
                 self.status_msg.emit(f"正在复制: {rel_path.name}")
 
@@ -376,10 +362,51 @@ class SyncWorker(QThread):
                 # time.sleep(0.001)
 
             logger_worker.debug(f"文件复制完成: {src.name} -> {dst.name}")
+            self.status_msg.emit(f"正在替换目标文件: {dst.name}")
+            self._replace_destination_contents(dst, staging_dir)
             return True
 
         except Exception as e:
             raise RuntimeError(f"复制文件时出错: {e}")
+
+    def _replace_destination_contents(self, dst: Path, staging_dir: Path) -> None:
+        """用已经复制完成的临时目录替换目标内容，保留 meta.ini 并尽量失败回滚。"""
+        backup_dir = dst.parent / f".{dst.name}.sync_backup"
+        if backup_dir.exists():
+            shutil.rmtree(backup_dir)
+        backup_dir.mkdir(parents=True, exist_ok=True)
+
+        moved_to_backup: list[Path] = []
+        try:
+            for item in list(dst.iterdir()):
+                if item.name.lower() == "meta.ini":
+                    continue
+                target = backup_dir / item.name
+                shutil.move(str(item), str(target))
+                moved_to_backup.append(target)
+
+            for item in list(staging_dir.iterdir()):
+                shutil.move(str(item), str(dst / item.name))
+
+        except Exception:
+            for item in list(dst.iterdir()):
+                if item.name.lower() == "meta.ini":
+                    continue
+                try:
+                    if item.is_dir():
+                        shutil.rmtree(item)
+                    else:
+                        item.unlink()
+                except OSError as cleanup_error:
+                    logger_worker.warning(f"回滚前清理失败 {item}: {cleanup_error}")
+
+            for item in moved_to_backup:
+                if item.exists():
+                    shutil.move(str(item), str(dst / item.name))
+            raise
+        finally:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            shutil.rmtree(backup_dir, ignore_errors=True)
 
     def _apply_xml_metadata(self, mod_name: str, src_path: Path, task: ModSyncInfo2):
         """解析 XML 并请求主线程应用"""
@@ -401,25 +428,27 @@ class SyncWorker(QThread):
 
 class DataLoader(QThread):
     # 定义信号：任务完成时发送数据列表
-    data_loaded = pyqtSignal(list)
+    data_loaded = pyqtSignal(int, list)
 
-    def __init__(self, manager_instance: SyncManager):
+    def __init__(self, generation: int, scan_context: ScanContext):
         super().__init__()
-        self.tool = manager_instance
+        self.generation = generation
+        self.scan_context = scan_context
 
     def run(self):
         # 在后台线程中调用"纯逻辑"的数据获取方法
         # 注意：这里千万不要操作任何 UI 控件（如 QLabel, QTable 等），否则会崩
         try:
-            # 调用 tool 实例的方法获取数据
-            data = self.tool.scan_all_mods()
+            data = SyncManager.scan_from_context(self.scan_context)
+            if self.isInterruptionRequested():
+                return
             data = sorted(
                 data, key=lambda x: x.mo_info.sync_status.value
             )  # 按状态排序，SYNCABLE 最前面
-            self.data_loaded.emit(data)
+            self.data_loaded.emit(self.generation, data)
         except Exception as e:
             logger_worker.error(f"数据加载出错: {e}")
-            self.data_loaded.emit([])  # 出错发个空列表防止死等
+            self.data_loaded.emit(self.generation, [])  # 出错发个空列表防止死等
 
 
 class IconLoaderSignals(QObject):

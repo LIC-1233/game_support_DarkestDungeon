@@ -103,19 +103,19 @@ class Mapper:
                         file.relative_to(self.mod_path / mod_name)
                     ].append(file)
 
-                for relative_path, files in relative_path_file.items():
-                    if len(files) > 1:
-                        same_file_count += 1
-                        logger.debug(f"merging {relative_path}")
-                        merged_file = self.overwrite_path / relative_path
-                        merged_file.parent.mkdir(parents=True, exist_ok=True)
-                        with open(merged_file, "w+", encoding="utf-8") as f:
-                            for file in files:
-                                results = from_path(file).best()
-                                if not results:
-                                    raise ValueError(f"cant get encoding of {file}")
-                                content = file.read_text(encoding=results.encoding)
-                                f.write(content + "\n")
+            for relative_path, files in relative_path_file.items():
+                if len(files) > 1:
+                    same_file_count += 1
+                    logger.debug(f"merging {relative_path}")
+                    merged_file = self.overwrite_path / relative_path
+                    merged_file.parent.mkdir(parents=True, exist_ok=True)
+                    with open(merged_file, "w+", encoding="utf-8") as f:
+                        for file in files:
+                            results = from_path(file).best()
+                            if not results:
+                                raise ValueError(f"cant get encoding of {file}")
+                            content = file.read_text(encoding=results.encoding)
+                            f.write(content + "\n")
 
             logger.info(f"merged same file darkest: {same_file_count}")
 
