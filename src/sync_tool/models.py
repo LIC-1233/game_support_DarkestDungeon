@@ -14,7 +14,6 @@ from .data_types import ModSyncInfo2, SyncStatus
 from .ui_config import COLUMNS, ColumnType
 from .workers import IconLoaderRunnable, IconLoaderSignals
 
-
 STATUS_LABELS = {
     SyncStatus.SYNCABLE: "待同步",
     SyncStatus.UPDATEABLE: "有更新",
@@ -135,7 +134,9 @@ class SyncTableModel(QAbstractTableModel):
         is_target_side = "2" in column.field
 
         if column.field == "status":
-            return STATUS_LABELS.get(item.mo_info.sync_status, item.mo_info.sync_status.name)
+            return STATUS_LABELS.get(
+                item.mo_info.sync_status, item.mo_info.sync_status.name
+            )
 
         if column.col_type in [ColumnType.ACTION, ColumnType.ICON]:
             return ""
@@ -314,4 +315,6 @@ class SyncFilterProxyModel(QSortFilterProxyModel):
 
         left_value = model.sort_value(left.row(), column)
         right_value = model.sort_value(right.row(), column)
+        assert isinstance(left_value, int)
+        assert isinstance(right_value, int)
         return left_value < right_value

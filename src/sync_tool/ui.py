@@ -1,7 +1,7 @@
 """同步工具主窗口"""
 
 import mobase
-from PyQt6.QtCore import QModelIndex, QTimer, Qt
+from PyQt6.QtCore import QModelIndex, Qt, QTimer
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -137,7 +137,9 @@ class SyncUI(QWidget):
         checkbox.toggled.connect(slot)
         return checkbox
 
-    def _build_toolbar_button(self, text: str, color: str, hover: str, slot) -> QPushButton:
+    def _build_toolbar_button(
+        self, text: str, color: str, hover: str, slot
+    ) -> QPushButton:
         button = QPushButton(text)
         button.setFixedWidth(100)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -171,11 +173,15 @@ class SyncUI(QWidget):
             Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
         )
         header.setFixedHeight(40)
-        header.sortIndicatorChanged.connect(lambda *_: self._schedule_visible_row_widget_rebuild())
+        header.sortIndicatorChanged.connect(
+            lambda *_: self._schedule_visible_row_widget_rebuild()
+        )
 
         scroll_bar = table.verticalScrollBar()
         assert scroll_bar is not None
-        scroll_bar.valueChanged.connect(lambda _: self._schedule_visible_row_widget_rebuild())
+        scroll_bar.valueChanged.connect(
+            lambda _: self._schedule_visible_row_widget_rebuild()
+        )
 
         vertical_header = table.verticalHeader()
         assert vertical_header is not None
@@ -249,7 +255,9 @@ class SyncUI(QWidget):
         self.proxy_model = SyncFilterProxyModel(self)
         self.proxy_model.setSourceModel(self.model)
         self.proxy_model.set_filter_text(self.search_input.text())
-        self.proxy_model.layoutChanged.connect(self._schedule_visible_row_widget_rebuild)
+        self.proxy_model.layoutChanged.connect(
+            self._schedule_visible_row_widget_rebuild
+        )
         self.proxy_model.rowsInserted.connect(
             lambda *_: self._schedule_visible_row_widget_rebuild()
         )
@@ -344,7 +352,9 @@ class SyncUI(QWidget):
             self._refresh_source_row(proxy_index)
             self._organizer.refresh()
 
-    def _refresh_source_row(self, proxy_index: QModelIndex, status_changed: bool = False):
+    def _refresh_source_row(
+        self, proxy_index: QModelIndex, status_changed: bool = False
+    ):
         if not self.model or not self.proxy_model or not proxy_index.isValid():
             return
 
@@ -397,7 +407,7 @@ class SyncUI(QWidget):
 
         last_row = self.table.rowAt(max(0, viewport.height() - 1))
         if last_row < 0:
-            default_height = self.table.verticalHeader().defaultSectionSize()
+            default_height = self.table.verticalHeader().defaultSectionSize()  # type: ignore
             visible_rows = max(1, viewport.height() // max(1, default_height) + 1)
             last_row = min(row_count - 1, first_row + visible_rows)
 
