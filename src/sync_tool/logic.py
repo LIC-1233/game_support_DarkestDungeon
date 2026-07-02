@@ -1,6 +1,7 @@
 import os
 import re
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -485,7 +486,8 @@ class ScanHelper:
         """为未管理的源 Mod 创建新的 SyncInfo"""
         safe_name = re.sub(
             r'[\\\/:*?"<>|]', "_", source_info.name or DEFAULT_MOD_NAME
-        ).strip()
+        ).strip(" .")
+        safe_name = "".join(ch for ch in safe_name if unicodedata.category(ch) != "Cc")
 
         mo_path = self.mods_root / safe_name
 
