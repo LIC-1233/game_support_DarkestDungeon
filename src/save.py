@@ -1,8 +1,9 @@
 import json
 import struct
+from collections.abc import Sequence
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Literal, Sequence
+from typing import Any, ClassVar, Literal
 
 import mobase
 from PyQt6.QtCore import QDateTime, Qt
@@ -126,7 +127,7 @@ class DarkestDungeonSaveGame(mobase.ISaveGame):
 
 
 class DarkestDungeonSaveGameInfoWidget(mobase.ISaveGameInfoWidget):
-    GAME_MODE = {
+    GAME_MODE: ClassVar[dict[str, str]] = {
         "base": "极暗",
         "radiant": "光耀",
         "new_game_plus": "狱火",
@@ -152,7 +153,7 @@ class DarkestDungeonSaveGameInfoWidget(mobase.ISaveGameInfoWidget):
             "memory": asset_path / "currency.memory.icon.png",
             "blueprint": asset_path / "currency.blueprint.icon.png",
         }
-        self._estate = {i: QLabel() for i in self._estate_icon_pos.keys()}
+        self._estate = {i: QLabel() for i in self._estate_icon_pos}
         first_H = QHBoxLayout()
         second_H = QHBoxLayout()
         third_H = QHBoxLayout()
@@ -246,7 +247,7 @@ class persist:
     def __init__(self, file: str | Path):
         self.file = Path(file)
 
-    TYPE_FLOAT = [
+    TYPE_FLOAT: ClassVar[list[str]] = [
         "current_hp",
         "m_Stress",
         "actor",
@@ -258,7 +259,7 @@ class persist:
         "chance",
     ]
 
-    TYPE_INTVECTOR = [
+    TYPE_INTVECTOR: ClassVar[list[str]] = [
         "read_page_indexes",
         "raid_read_page_indexes",
         "raid_unread_page_indexes",  # journal.json
@@ -293,7 +294,7 @@ class persist:
         "quirks",
     ]
 
-    TYPE_STRINGVECTOR = [
+    TYPE_STRINGVECTOR: ClassVar[list[str]] = [
         "goal_ids",  # quest.json
         "roaming_dungeon_2_ids",
         "s",  # campaign_mash.json
@@ -305,7 +306,7 @@ class persist:
         "background_table_entries",
     ]
 
-    TYPE_FLOATARRAY = [
+    TYPE_FLOATARRAY: ClassVar[list[str]] = [
         "map",
         "bounds",
         "areas",
@@ -318,7 +319,7 @@ class persist:
         "sidepos",
     ]
 
-    TYPE_TWOINT = ["killRange"]
+    TYPE_TWOINT: ClassVar[list[str]] = ["killRange"]
 
     @staticmethod
     def isA(type: list[str], name: str):
@@ -384,24 +385,22 @@ class persist:
     @staticmethod
     def parseFloat(
         name: str, valueBytes: bytes, alignment_skip: int, aligned_size: int
-    ) -> str | Literal[False]:
-        if persist.isA(persist.TYPE_FLOAT, name):
-            if aligned_size == 4:
-                tempArr = valueBytes[alignment_skip : alignment_skip + 4]
-                return round(struct.unpack("f", tempArr)[0], 0)
+    ) -> float | Literal[False]:
+        if persist.isA(persist.TYPE_FLOAT, name) and aligned_size == 4:
+            tempArr = valueBytes[alignment_skip : alignment_skip + 4]
+            return round(struct.unpack("f", tempArr)[0], 0)
         return False
 
     @staticmethod
     def parseTwoInt(
         name: str, valueBytes: bytes, alignment_skip: int, aligned_size: int
     ) -> list[int] | Literal[False]:
-        if persist.isA(persist.TYPE_TWOINT, name):
-            if aligned_size == 8:
-                tempArr = valueBytes[alignment_skip : alignment_skip + 8]
-                return [
-                    int.from_bytes(tempArr[0:4], "little"),
-                    int.from_bytes(tempArr[4:8], "little"),
-                ]
+        if persist.isA(persist.TYPE_TWOINT, name) and aligned_size == 8:
+            tempArr = valueBytes[alignment_skip : alignment_skip + 8]
+            return [
+                int.from_bytes(tempArr[0:4], "little"),
+                int.from_bytes(tempArr[4:8], "little"),
+            ]
         return False
 
     @staticmethod
@@ -557,11 +556,14 @@ class persist:
                         ]
                         try:
                             return bytes.decode(strBytes, "utf-8")
-                        except Exception:
-                            pass
+                        except UnicodeDecodeError as e:
+                            logger.debug(
+                                f"Failed to decode string: {strBytes}, Exception:{e}"
+                            )
                 try:
                     return bytes.decode(valueBytes, "utf-8")
-                except Exception:
+                except UnicodeDecodeError as e:
+                    logger.debug(f"Failed to decode value: {valueBytes}, Exception:{e}")
                     return valueBytes
 
             value = get_value(

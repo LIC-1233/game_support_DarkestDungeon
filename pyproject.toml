@@ -3,7 +3,7 @@ name = "game-support-darkestdungeon"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = "==3.12.3"
 dependencies = [
     "charset-normalizer>=3.4.4",
     "psutil>=7.0.0",
