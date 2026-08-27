@@ -6,10 +6,10 @@ from PyQt6.QtCore import QModelIndex, Qt
 from PyQt6.QtWidgets import (
     QHeaderView,
     QMenu,
+    QMessageBox,
     QTableView,
 )
 
-from .data_types import SyncStatus
 from .ui_config import COLUMNS, WidthType
 
 if TYPE_CHECKING:
@@ -143,9 +143,7 @@ class CustomTableView(QTableView):
         self._lock_resize = False
 
     def contextMenuEvent(self, a0):
-        if not self.model():
-            return
-        if not a0:
+        if not self.model() or not a0:
             return
         index = self.indexAt(a0.pos())
         if not index.isValid():
@@ -153,33 +151,19 @@ class CustomTableView(QTableView):
 
         menu = QMenu(self)
         set_synced_action = menu.addAction("设为[已就绪]")
-
         if set_synced_action:
-            set_synced_action.triggered.connect(
-                lambda: self.on_set_status(index, SyncStatus.SYNCED)
-            )
-            set_synced_action.setWhatsThis("将此 Mod 标记为已就绪")
-
-        model = self.model()
-        if model:
-            data = model.data(index, Qt.ItemDataRole.UserRole)
-            if (
-                data
-                and set_synced_action
-                and data.mo_info.sync_status
-                not in [SyncStatus.UPDATEABLE, SyncStatus.SYNCABLE]
-            ):
-                set_synced_action.setEnabled(False)
-                set_synced_action.setWhatsThis(
-                    "只有可同步或可更新的 Mod 才能标记为已就绪"
-                )
+            set_synced_action.triggered.connect(lambda: self.on_set_status(index))
 
         menu.exec(a0.globalPos())
 
-    def on_set_status(self, index: QModelIndex, status: SyncStatus):
+    def on_set_status(self, index: QModelIndex):
         model = self.model()
         if not model:
             return
         data = model.data(index, Qt.ItemDataRole.UserRole)  # 获取当前行数据
-        self.parent_ui._manager.update_status(data, status)
-        self.parent_ui._refresh_source_row(index, status_changed=True)
+        if data is None:
+            return
+        # 状态迁移与持久化全部走 controller;失败面向用户提示
+        error = self.parent_ui.controller.mark_synced(data)
+        if error:
+            QMessageBox.warning(self, "操作失败", error)

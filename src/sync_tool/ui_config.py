@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Any, Callable
 
-from .data_types import ModSyncInfo2
+from .data import ModSyncInfo2
 
 
 class ColumnType(Enum):

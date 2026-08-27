@@ -7,7 +7,8 @@ from ..config import (
 )
 from ..utils.instance_manager import managed
 from .constants import PLUGIN_NAME
-from .logic import SyncManager
+from .controller import SyncController
+from .gateway import MobaseGateway
 from .ui import SyncUI
 
 
@@ -19,9 +20,10 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
 
     def init(self, organizer):
         self._organizer = organizer
-        self._manager = SyncManager(organizer)
+        self._gateway = MobaseGateway(organizer)
+        self._controller = SyncController(self._gateway)
         if self._widget is None:
-            self._widget = SyncUI(self._organizer, self._manager)
+            self._widget = SyncUI(self._controller)
         return True
 
     def name(self):
@@ -47,14 +49,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
         return True
 
     def settings(self):
-        return [
-            mobase.PluginSetting(
-                "auto_sync_enabled", "Enable mod auto synchronization feature", False
-            ),
-            mobase.PluginSetting(
-                "auto_update_enabled", "Enable mod auto update feature", False
-            ),
-        ]
+        return []
 
     def displayName(self):
         return "DD Mod Sync Tool"
@@ -64,7 +59,7 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
 
     def display(self):
         if self._widget is None:
-            self._widget = SyncUI(self._organizer, self._manager, self._parentWidget())
+            self._widget = SyncUI(self._controller, self._parentWidget())
         self._widget.refresh_data()
         self._widget.setWindowModality(Qt.WindowModality.ApplicationModal)
         self._widget.show()

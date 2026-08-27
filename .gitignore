@@ -16,3 +16,5 @@ lib
 
 # test files
 tests/experiments
+# Runtime logs (src/utils/logger.py)
+logs/

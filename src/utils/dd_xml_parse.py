@@ -1,7 +1,7 @@
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from ..sync_tool.data_types import ModXmlData
+from ..sync_tool.data import ModXmlData
 from .logger import logger
 
 

@@ -1,5 +1,7 @@
 """同步工具数据模型"""
 
+from typing import Any
+
 from PyQt6.QtCore import (
     QAbstractTableModel,
     QModelIndex,
@@ -10,7 +12,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QColor, QImage, QPixmap
 
 from ..utils.image_utils import make_pixmap_grayscale
-from .data_types import ModSyncInfo2, SyncStatus
+from .data import ModSyncInfo2, SyncStatus
 from .ui_config import COLUMNS, ColumnType
 from .workers import IconLoaderRunnable, IconLoaderSignals
 
@@ -32,7 +34,7 @@ STATUS_SORT_PRIORITY = {
 
 
 class SyncTableModel(QAbstractTableModel):
-    # 定义字段映射和表头标签，包括宽度设置
+    # 定义字段映射和表头标签,包括宽度设置
     _ID_TO_CONFIG = {c.field: c for c in COLUMNS}
     _INDEX_TO_ID = {i: c.field for i, c in enumerate(COLUMNS)}
     _ID_TO_INDEX = {c.field: i for i, c in enumerate(COLUMNS)}
@@ -44,7 +46,8 @@ class SyncTableModel(QAbstractTableModel):
         self._filter_text_cache: list[str | None] = [None] * len(data)
 
         # 图标异步加载相关
-        self._thread_pool: QThreadPool = QThreadPool.globalInstance()  # type: ignore[assignment]
+        # 自建线程池:不与 MO2 的全局线程池共享(手册 §4 禁止清单)
+        self._thread_pool = QThreadPool(self)
         self._icon_signals = IconLoaderSignals()
         self._icon_signals.finished.connect(self._on_icon_loaded)
         self._loading_icons: set[tuple[int, bool]] = set()  # 跟踪正在加载的图标
@@ -54,6 +57,22 @@ class SyncTableModel(QAbstractTableModel):
 
     def columnCount(self, parent=QModelIndex()):
         return len(COLUMNS)
+
+    # ------------------------------------------------------------------
+    # 公开数据访问(UI 层禁止直捅 _data)
+    # ------------------------------------------------------------------
+
+    def item_at(self, row: int) -> ModSyncInfo2 | None:
+        if 0 <= row < len(self._data):
+            return self._data[row]
+        return None
+
+    def row_of(self, item: ModSyncInfo2) -> int | None:
+        """按对象身份(而非 dataclass 相等)查找行。"""
+        for row, candidate in enumerate(self._data):
+            if candidate is item:
+                return row
+        return None
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid():
@@ -69,7 +88,7 @@ class SyncTableModel(QAbstractTableModel):
 
         # 特殊处理 Action 列
         if column.col_type == ColumnType.ACTION:
-            return None  # 按钮通过 setIndexWidget 添加，此处不需要返回数据
+            return None  # 按钮通过 setIndexWidget 添加,此处不需要返回数据
 
         if column.field == "status" and role == Qt.ItemDataRole.DisplayRole:
             return None
@@ -90,7 +109,7 @@ class SyncTableModel(QAbstractTableModel):
                 return ""
             value = column.value_getter(item)
             if value is None:
-                # 如果是同步状态，目标侧显示占位符
+                # 如果是同步状态,目标侧显示占位符
                 if is_target_side and item.mo_info.sync_status == SyncStatus.SYNCABLE:
                     return "(等待同步...)"
                 return ""
@@ -106,7 +125,7 @@ class SyncTableModel(QAbstractTableModel):
                 if item.cached_pixmap2:
                     return item.cached_pixmap2
 
-                # 缓存未命中，提交异步加载任务
+                # 缓存未命中,提交异步加载任务
                 icon_val = column.value_getter(item)
                 icon_path = icon_val if not isinstance(icon_val, SyncStatus) else None
                 self._submit_icon_load(row, icon_path, is_target_side=True)
@@ -158,7 +177,7 @@ class SyncTableModel(QAbstractTableModel):
         ]
 
     def filter_text(self, row: int) -> str:
-        """返回已经 casefold 的搜索文本，避免过滤时重复拼接路径字符串。"""
+        """返回已经 casefold 的搜索文本,避免过滤时重复拼接路径字符串。"""
         if row < 0 or row >= len(self._data):
             return ""
 
@@ -178,7 +197,12 @@ class SyncTableModel(QAbstractTableModel):
         if 0 <= row < len(self._filter_text_cache):
             self._filter_text_cache[row] = None
 
-    def sort_value(self, row: int, column_index: int):
+    def sort_value(self, row: int, column_index: int) -> Any:
+        """返回某列的可排序值。
+
+        同一列内所有行返回同型值:id 列为 (组别, 数字) 元组、
+        status 列为 int、文本列为 str,由 proxy 的 lessThan 统一比较。
+        """
         if row < 0 or row >= len(self._data):
             return ""
 
@@ -198,7 +222,7 @@ class SyncTableModel(QAbstractTableModel):
         """提交异步图标加载任务"""
         key = (row, is_target_side)
         if key in self._loading_icons:
-            return  # 已在加载中，不重复提交
+            return  # 已在加载中,不重复提交
 
         self._loading_icons.add(key)
         runnable = IconLoaderRunnable(
@@ -251,7 +275,7 @@ class SyncTableModel(QAbstractTableModel):
         item.cached_pixmap2 = None
         self.invalidate_filter_cache(row)
 
-        # 发送 dataChanged 信号，通知 View 重新请求该行数据
+        # 发送 dataChanged 信号,通知 View 重新请求该行数据
         top_left = self.index(row, 0)
         bottom_right = self.index(row, self.columnCount() - 1)
         self.dataChanged.emit(
@@ -313,8 +337,7 @@ class SyncFilterProxyModel(QSortFilterProxyModel):
         if not isinstance(model, SyncTableModel):
             return super().lessThan(left, right)
 
-        left_value = model.sort_value(left.row(), column)
-        right_value = model.sort_value(right.row(), column)
-        assert isinstance(left_value, int)
-        assert isinstance(right_value, int)
-        return left_value < right_value
+        # sort_value 保证同列同型(id: 元组 / status: int / 文本: str),可直接比较
+        return model.sort_value(left.row(), column) < model.sort_value(
+            right.row(), column
+        )

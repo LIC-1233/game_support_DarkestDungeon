@@ -1,38 +1,36 @@
-"""同步工具对话框组件"""
+"""同步进度对话框:纯展示组件。
 
-from pathlib import Path
+worker 的 request_*(RPC)信号由 controller 转接 gateway,本对话框只连接
+进度类信号;display 期间模态 exec() 保证主线程事件循环存活,
+这是 BlockingQueuedConnection 成立的前提(手册 §4 模式 B)。
 
-import mobase
-from PyQt6.QtCore import Qt
+同步失败不再弹模态消息框阻塞 worker,而是追加到对话框内日志区。
+"""
+
 from PyQt6.QtWidgets import (
     QDialog,
     QLabel,
-    QMessageBox,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
-from ..utils.logger import logger
-from .data_types import ModSyncInfo2, ModXmlData, MoModInfo
-from .workers import ModCreationContext, SyncManager, SyncWorker
+from .data import TaskResult
+from .workers import SyncWorker
 
 
-# TODO: 手动取消一次全部同步后关闭插件窗口再打开，会再弹出来全部同步自动开始，需要修复这个问题（可能是 SyncManager 没有正确重置导致的）
 class SyncProgressDialog(QDialog):
-    def __init__(
-        self,
-        manager: SyncManager,
-        organizer: mobase.IOrganizer,
-        parent: QWidget | None = None,
-    ):
+    def __init__(self, worker: SyncWorker, parent: QWidget | None = None):
         super().__init__(parent)
-        self._manager = manager
-        self._organizer: mobase.IOrganizer = organizer
         self.setWindowTitle("同步进度")
-        self.resize(500, 200)
-        self.setModal(True)  # 模态窗口，阻塞父窗口交互
+        self.resize(560, 420)
+        self.setModal(True)  # 模态窗口,阻塞父窗口交互
+
+        self._worker = worker
+        self._ok_count = 0
+        self._fail_count = 0
 
         layout = QVBoxLayout()
 
@@ -53,78 +51,25 @@ class SyncProgressDialog(QDialog):
         self.lbl_status.setStyleSheet("color: #666;")
         layout.addWidget(self.lbl_status)
 
+        # 失败日志(替代逐个确认的模态弹窗,worker 不再被阻塞)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setPlaceholderText("同步过程中出现的问题会显示在这里")
+        layout.addWidget(self.log, 1)
+
         # 取消按钮
         self.btn_cancel = QPushButton("取消")
         layout.addWidget(self.btn_cancel)
 
         self.setLayout(layout)
 
-        # 连接取消信号
-        self.worker: SyncWorker | None = None
+        # 连接信号:只连进度/状态/结果,不连 request_* RPC 信号
+        self._worker.progress_total.connect(self.update_total)
+        self._worker.progress_current.connect(self.update_current)
+        self._worker.status_msg.connect(self.lbl_status.setText)
+        self._worker.task_finished.connect(self.on_task_finished)
+        self._worker.finished_all.connect(self.accept)  # 完成后关闭窗口
         self.btn_cancel.clicked.connect(self.on_cancel)
-
-    def start_sync(self, tasks: list[ModSyncInfo2], organizer: mobase.IOrganizer):
-        self.worker = SyncWorker(tasks)
-        self.worker.request_create_mod.connect(
-            self.on_request_create_mod,
-            type=Qt.ConnectionType.BlockingQueuedConnection,  # type: ignore
-        )
-        self.worker.request_save_settings.connect(
-            self.on_request_save_settings,
-            type=Qt.ConnectionType.BlockingQueuedConnection,  # type: ignore
-        )
-        self.worker.request_update_metadata.connect(
-            self.on_request_update_metadata,
-            type=Qt.ConnectionType.BlockingQueuedConnection,  # type: ignore
-        )
-        self.worker.request_info_msg.connect(
-            self.on_info,
-            type=Qt.ConnectionType.BlockingQueuedConnection,  # type: ignore
-        )
-        self._organizer = organizer  # 保存引用
-        # 连接信号
-        self.worker.progress_total.connect(self.update_total)
-        self.worker.progress_current.connect(self.update_current)
-        self.worker.status_msg.connect(self.lbl_status.setText)
-        self.worker.finished_all.connect(self.accept)  # 完成后关闭窗口
-        self.worker.error_occurred.connect(self.on_error)
-
-        self.worker.start()
-
-    def on_request_create_mod(self, ctx: ModCreationContext):
-        """在主线程中安全执行"""
-        try:
-            self.lbl_status.setText(f"正在创建 Mod: {ctx.name}...")
-            mod_interface = self._organizer.createMod(mobase.GuessedString(ctx.name))
-
-            if mod_interface:
-                ctx.success = True
-
-                # 在主线程提取属性，存入 Context
-                # 这样 Worker 就不需要调用 mod_interface 的方法了
-                ctx.created_path = Path(mod_interface.absolutePath())
-                ctx.created_name = mod_interface.name()
-            else:
-                ctx.success = False
-                ctx.error_msg = "Organizer 返回了空的 Mod 接口"
-            self._organizer.refresh()  # 刷新以确保 Mod 列表更新
-        except Exception as e:
-            ctx.success = False
-            ctx.error_msg = str(e)  # 捕获错误传回
-
-    def on_request_update_metadata(self, mod_name: str, xml_data: ModXmlData):
-        """在主线程安全更新 Mod 元数据"""
-        try:
-            self._manager.update_metadata(mod_name, xml_data)
-        except ValueError as e:
-            logger.warning(f"更新元数据失败: {e}")
-
-    def on_request_save_settings(self, mod_name: str, mo_info: MoModInfo):
-        """在主线程中安全地保存插件设置"""
-        try:
-            self._manager.save_settings(mod_name, mo_info)
-        except ValueError as e:
-            logger.warning(f"保存插件设置失败: {e}")
 
     def update_total(self, current, total):
         self.bar_total.setMaximum(total)
@@ -135,30 +80,32 @@ class SyncProgressDialog(QDialog):
         self.bar_current.setMaximum(total)
         self.bar_current.setValue(current)
 
+    def on_task_finished(self, result: TaskResult):
+        name = result.mo_info.name if result.mo_info else result.key
+        if result.ok:
+            self._ok_count += 1
+        else:
+            self._fail_count += 1
+            self.log.appendPlainText(f"❌ [{name}] {result.error or '未知错误'}")
+
     def on_cancel(self):
         """
         [安全取消]
-        注意：当使用 BlockingQueuedConnection 时，千万不要在这里调用 self.worker.wait()！
+        千万不要在这里调用 self.worker.wait():主线程若不处理事件,
+        阻塞在 BlockingQueuedConnection 上的 worker 会与主线程互等死锁
+        (手册 §4 模式 B 前提 1)。让 worker 在下一次循环检查时自行退出,
+        退出后触发 finished_all -> self.accept() 关闭窗口。
         """
-        if self.worker and self.worker.isRunning():
+        if self._worker and self._worker.isRunning():
             self.lbl_status.setText("正在停止任务...")
             self.btn_cancel.setEnabled(False)  # 禁用按钮防止重复点击
-
-            # 1. 发送中断请求
-            self.worker.cancel()
-
-            # 2. 我们不在这里 wait()，而是让 worker 在下一次循环检查时自行退出
-            # 退出后会触发 finished_all -> self.accept() 关闭窗口
-            # 或者是 finished 信号（QThread 自带）
-
-            # 如果想更稳妥，可以手动连接 worker 的 finished 信号来关闭
-            # (但在 start_sync 中我们已经连接了 finished_all -> accept)
+            self._worker.cancel()
         else:
             self.reject()
 
-    def on_info(self, msg):
-        QMessageBox.information(self, "信息", msg)
-
-    def on_error(self, msg):
-        QMessageBox.critical(self, "错误", msg)
-        self.on_cancel()
+    def accept(self) -> None:
+        if self._fail_count:
+            self.log.appendPlainText(
+                f"—— 完成 {self._ok_count},失败 {self._fail_count} ——"
+            )
+        super().accept()

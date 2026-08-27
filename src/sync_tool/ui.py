@@ -1,10 +1,10 @@
-"""同步工具主窗口"""
+"""同步工具主窗口(纯展示 + 编排入口)。
 
-import mobase
+mobase 相关的一切经 controller/gateway;本类只负责窗口、表格与交互。
+"""
+
 from PyQt6.QtCore import QModelIndex, Qt, QTimer
 from PyQt6.QtWidgets import (
-    QCheckBox,
-    QDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -18,36 +18,36 @@ from PyQt6.QtWidgets import (
 )
 
 from ..config import (
-    SYNC_TOOL_CHECKBOX_STYLE,
     SYNC_TOOL_CLOSE_BUTTON_STYLE,
     SYNC_TOOL_SYNC_BUTTON_STYLE,
     SYNC_TOOL_TABLE_STYLE,
     SYNC_TOOL_WINDOW_TITLE_STYLE,
 )
-from .constants import PLUGIN_NAME
-from .data_types import ModSyncInfo2, PostLoadAction, SyncStatus
+from .controller import SyncController
+from .data import ModSyncInfo2, PostLoadAction, SyncStatus
 from .dialogs import SyncProgressDialog
-from .logic import SyncManager
 from .models import STATUS_LABELS, SyncFilterProxyModel, SyncTableModel
 from .views import CustomTableView
-from .workers import DataLoader
 
 
 class SyncUI(QWidget):
-    def __init__(self, organizer: mobase.IOrganizer, manager: SyncManager, parent=None):
-        super().__init__(parent=parent)
-        self._organizer = organizer
-        self._manager = manager
+    def __init__(self, controller: SyncController, parent=None):
+        super().__init__(parent)
+        self.controller = controller
         self._pending_action = PostLoadAction.NONE
         self.model: SyncTableModel | None = None
         self.proxy_model: SyncFilterProxyModel | None = None
         self._widget_refresh_pending = False
-        self._loader_generation = 0
 
         self.setWindowTitle("DD Mod Sync Tool")
         self.resize(1200, 700)
         self._build_ui()
-        self._start_loader()
+
+        controller.scan_ready.connect(self.on_data_loaded)
+        controller.scan_failed.connect(self.on_scan_failed)
+        controller.task_updated.connect(self._on_task_updated)
+
+        self.refresh_data()
 
     def _build_ui(self):
         layout = QVBoxLayout()
@@ -82,19 +82,6 @@ class SyncUI(QWidget):
         toolbar = QHBoxLayout()
         toolbar.setSpacing(10)
 
-        self.chk_auto_sync = self._build_setting_checkbox(
-            "开启Mod自动同步 (Auto Sync)",
-            "auto_sync_enabled",
-            self._on_auto_sync_toggled,
-        )
-        self.chk_auto_update = self._build_setting_checkbox(
-            "开启Mod自动更新 (Auto Update)",
-            "auto_update_enabled",
-            self._on_auto_update_toggled,
-        )
-        self.chk_auto_sync.setVisible(False)
-        self.chk_auto_update.setVisible(False)
-
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("搜索 ID / 状态 / 名称 / 路径")
         self.search_input.setClearButtonEnabled(True)
@@ -118,8 +105,6 @@ class SyncUI(QWidget):
             " 刷新数据", "#3498db", "#2980b9", self.refresh_data
         )
 
-        toolbar.addWidget(self.chk_auto_sync)
-        toolbar.addWidget(self.chk_auto_update)
         toolbar.addWidget(self.search_input)
         toolbar.addWidget(self.btn_clear_filter)
         toolbar.addStretch()
@@ -128,14 +113,6 @@ class SyncUI(QWidget):
         toolbar.addWidget(self.btn_upgrade_all)
         toolbar.addWidget(self.btn_refresh)
         return toolbar
-
-    def _build_setting_checkbox(self, text: str, key: str, slot) -> QCheckBox:
-        checkbox = QCheckBox(text)
-        checkbox.setStyleSheet(SYNC_TOOL_CHECKBOX_STYLE)
-        checkbox.setCursor(Qt.CursorShape.PointingHandCursor)
-        checkbox.setChecked(bool(self._organizer.pluginSetting(PLUGIN_NAME, key)))
-        checkbox.toggled.connect(slot)
-        return checkbox
 
     def _build_toolbar_button(
         self, text: str, color: str, hover: str, slot
@@ -209,48 +186,38 @@ class SyncUI(QWidget):
         self.search_input.setEnabled(not loading)
         self.btn_clear_filter.setEnabled(not loading)
 
-    def _start_loader(self):
-        self._loader_generation += 1
-        scan_context = self._manager.create_scan_context()
-        self.loader = DataLoader(self._loader_generation, scan_context)
-        self.loader.data_loaded.connect(self.on_data_loaded)
-        self.loader.start()
+    # ------------------------------------------------------------------
+    # 扫描与数据加载
+    # ------------------------------------------------------------------
 
     def run_all_sync(self):
         """外部调用接口：执行自动同步"""
-        self._pending_action = PostLoadAction.SYNC_ALL
-        self.refresh_data()
+        self._run_with_action(PostLoadAction.SYNC_ALL)
 
     def run_all_update(self):
         """外部调用接口：执行自动更新"""
-        self._pending_action = PostLoadAction.UPDATE_ALL
-        self.refresh_data()
+        self._run_with_action(PostLoadAction.UPDATE_ALL)
 
     def run_all_upgrade(self):
         """外部调用接口：执行自动升级"""
-        self._pending_action = PostLoadAction.UPGRADE_ALL
+        self._run_with_action(PostLoadAction.UPGRADE_ALL)
+
+    def _run_with_action(self, action: PostLoadAction):
+        self._pending_action = action
         self.refresh_data()
 
     def refresh_data(self):
-        """重新扫描数据并刷新 UI"""
-        if self.sender() == self.btn_refresh:
-            self._pending_action = PostLoadAction.NONE
+        """重新扫描数据并刷新 UI。
 
+        每次进入都清空待执行动作:动作只由 _run_with_action 设置、
+        在 on_data_loaded 中一次性消费 —— 修复旧版"取消全部同步后
+        关窗重开又自动开始"的问题。
+        """
+        self._pending_action = PostLoadAction.NONE
         self._set_loading_state(True)
+        self.controller.rescan()
 
-        if hasattr(self, "loader") and self.loader.isRunning():
-            self.loader.requestInterruption()
-            try:
-                self.loader.data_loaded.disconnect(self.on_data_loaded)
-            except TypeError:
-                pass
-
-        self._start_loader()
-
-    def on_data_loaded(self, generation: int, data: list[ModSyncInfo2]):
-        if generation != self._loader_generation:
-            return
-
+    def on_data_loaded(self, data: list[ModSyncInfo2]):
         self.model = SyncTableModel(data)
         self.proxy_model = SyncFilterProxyModel(self)
         self.proxy_model.setSourceModel(self.model)
@@ -271,14 +238,19 @@ class SyncUI(QWidget):
         self._set_loading_state(False)
         self._schedule_visible_row_widget_rebuild()
 
-        if self._pending_action == PostLoadAction.SYNC_ALL:
-            self._process_pending_sync(data)
-        elif self._pending_action == PostLoadAction.UPDATE_ALL:
-            self._process_pending_update(data)
-        elif self._pending_action == PostLoadAction.UPGRADE_ALL:
-            self._process_pending_upgrade(data)
+        # 一次性消费待执行动作
+        action = self._pending_action
         self._pending_action = PostLoadAction.NONE
-        self._organizer.refresh()
+        if action == PostLoadAction.SYNC_ALL:
+            self._process_pending_sync(data)
+        elif action == PostLoadAction.UPDATE_ALL:
+            self._process_pending_update(data)
+        elif action == PostLoadAction.UPGRADE_ALL:
+            self._process_pending_upgrade(data)
+
+    def on_scan_failed(self, message: str):
+        self._set_loading_state(False)
+        QMessageBox.critical(self, "扫描失败", f"扫描 Mod 数据时出错:\n{message}")
 
     def _on_filter_text_changed(self, text: str):
         if not self.proxy_model:
@@ -313,66 +285,50 @@ class SyncUI(QWidget):
         else:
             QMessageBox.information(self, "提示", "没有发现需要升级的 Mod。")
 
+    # ------------------------------------------------------------------
+    # 批量任务
+    # ------------------------------------------------------------------
+
     def _execute_batch_tasks(self, tasks: list[ModSyncInfo2]):
-        """内部通用方法：调用进度弹窗执行批量任务"""
+        """内部通用方法：启动进度弹窗执行批量任务"""
         if not tasks:
             return
 
-        dlg = SyncProgressDialog(self._manager, self._organizer, self)
-        dlg.start_sync(tasks, self._organizer)
+        worker = self.controller.start_batch(tasks)
+        dlg = SyncProgressDialog(worker, self)
+        dlg.exec()
 
-        if dlg.exec() == QDialog.DialogCode.Accepted and self.model:
+        # 批次结束:controller 已统一触发 MO2 refresh,这里只刷新本地模型
+        if self.model:
             self.model.invalidate_filter_cache()
             self.model.layoutChanged.emit()
             if self.proxy_model:
                 self.proxy_model.invalidate()
             self._schedule_visible_row_widget_rebuild()
 
-    def _on_auto_sync_toggled(self, checked: bool):
-        """当自动同步勾选框状态改变时触发"""
-        self._organizer.setPluginSetting(PLUGIN_NAME, "auto_sync_enabled", checked)
-
-    def _on_auto_update_toggled(self, checked: bool):
-        """当自动更新勾选框状态改变时触发"""
-        self._organizer.setPluginSetting(PLUGIN_NAME, "auto_update_enabled", checked)
-
     def on_sync_clicked(self, source_row: int):
         """处理同步按钮点击事件"""
-        if not self.model or source_row < 0 or source_row >= self.model.rowCount():
+        if not self.model:
             return
-
-        item = self.model._data[source_row]
-        dlg = SyncProgressDialog(self._manager, self._organizer, self)
-        dlg.start_sync([item], self._organizer)
-
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            self.model.refresh_row(source_row)
-            source_index = self.model.index(source_row, 0)
-            proxy_index = self._map_from_source(source_index)
-            self._refresh_source_row(proxy_index)
-            self._organizer.refresh()
-
-    def _refresh_source_row(
-        self, proxy_index: QModelIndex, status_changed: bool = False
-    ):
-        if not self.model or not self.proxy_model or not proxy_index.isValid():
+        item = self.model.item_at(source_row)
+        if item is None:
             return
+        self._execute_batch_tasks([item])
 
-        source_index = self.proxy_model.mapToSource(proxy_index)
-        if not source_index.isValid():
+    def _on_task_updated(self, task: ModSyncInfo2):
+        """controller 在主线程落账后的回调:刷新对应行。"""
+        if not self.model or not self.proxy_model:
             return
+        row = self.model.row_of(task)
+        if row is None:
+            return
+        self.model.refresh_row(row)
+        self.proxy_model.invalidate()
+        self._schedule_visible_row_widget_rebuild()
 
-        source_row = source_index.row()
-        if status_changed:
-            self.model.refresh_row(source_row)
-            self.proxy_model.invalidate()
-            proxy_index = self._map_from_source(self.model.index(source_row, 0))
-            if not proxy_index.isValid():
-                self._schedule_visible_row_widget_rebuild()
-                return
-
-        self._update_action_button(proxy_index.row())
-        self._update_status_card(proxy_index.row())
+    # ------------------------------------------------------------------
+    # 可见行 widget 重建
+    # ------------------------------------------------------------------
 
     def _schedule_visible_row_widget_rebuild(self):
         if self._widget_refresh_pending:
@@ -436,9 +392,11 @@ class SyncUI(QWidget):
         source_row = self._source_row_for_proxy_row(proxy_row)
         if source_row is None:
             return
+        item = self.model.item_at(source_row)
+        if item is None:
+            return
 
         status_col_idx = SyncTableModel._ID_TO_INDEX["status"]
-        item = self.model._data[source_row]
         status = item.mo_info.sync_status
         status_style = {
             SyncStatus.SYNCABLE: ("#1976d2", "#e3f2fd"),
@@ -481,9 +439,11 @@ class SyncUI(QWidget):
         source_row = self._source_row_for_proxy_row(proxy_row)
         if source_row is None:
             return
+        item = self.model.item_at(source_row)
+        if item is None:
+            return
 
         action_col_idx = SyncTableModel._ID_TO_INDEX["action"]
-        item = self.model._data[source_row]
         btn_text = "同步"
         btn_style = SYNC_TOOL_SYNC_BUTTON_STYLE
 
