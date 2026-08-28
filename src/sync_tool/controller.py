@@ -45,6 +45,7 @@ class SyncController(QObject):
         self._loader: DataLoader | None = None
         self._retired_loaders: list[DataLoader] = []
         self._worker: SyncWorker | None = None
+        self._workers: set[SyncWorker] = set()  # 存活 worker,防 GC(见 start_batch)
         self._batch_tasks: list[ModSyncInfo2] = []
 
     # ------------------------------------------------------------------
@@ -112,10 +113,25 @@ class SyncController(QObject):
         )
         worker.task_finished.connect(self._on_task_result)
         worker.finished_all.connect(self._on_batch_done)
+        # 持有引用直到线程真正结束(finished 之后才丢弃):
+        # 防止所有 Python 引用提前被 GC 导致 QThread
+        # "Destroyed while thread is still running" 崩溃
+        self._workers.add(worker)
+        worker.finished.connect(lambda w=worker: self._workers.discard(w))
         self._worker = worker
         self._batch_tasks = tasks
         worker.start()
         return worker
+
+    def is_batch_running(self) -> bool:
+        """是否有同步批次正在执行。"""
+        return self._worker is not None and self._worker.isRunning()
+
+    def cancel_active_batch(self) -> None:
+        """请求中止正在执行的批次(协作式,worker 在下个检查点退出)。"""
+        worker = self._worker
+        if worker is not None and worker.isRunning():
+            worker.cancel()
 
     # ---- worker → 主线程 RPC 的 gateway 转接 ----
 

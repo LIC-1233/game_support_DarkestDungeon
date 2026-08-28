@@ -28,6 +28,7 @@ _PENDING = "○"
 _RUNNING = "●"
 _DONE = "✓"
 _FAILED = "✕"
+_CANCELLED = "⊘"
 
 
 class SyncProgressDialog(QDialog):
@@ -40,6 +41,7 @@ class SyncProgressDialog(QDialog):
         self._worker = worker
         self._ok_count = 0
         self._fail_count = 0
+        self._cancelled_count = 0
         self._cancelled = False
         # 对外属性:结束后由 ui 读取
         self.retry = False
@@ -125,16 +127,21 @@ class SyncProgressDialog(QDialog):
         if item is None:
             return
 
-        # 替换行首状态符(○/● → ✓/✕)
+        # 替换行首状态符(○/● → ✓/✕/⊘)
+        mark = _DONE if result.ok else (_CANCELLED if result.cancelled else _FAILED)
         text = item.text()
-        for mark in (_PENDING, _RUNNING):
-            if mark in text:
-                item.setText(text.replace(mark, _DONE if result.ok else _FAILED, 1))
+        for prefix in (_PENDING, _RUNNING):
+            if prefix in text:
+                item.setText(text.replace(prefix, mark, 1))
                 break
 
         if result.ok:
             self._ok_count += 1
             self._color_item(row, theme.current().gold)
+        elif result.cancelled:
+            # 取消 ≠ 失败:不计失败、不进重试列表
+            self._cancelled_count += 1
+            self._color_item(row, theme.current().text_muted)
         else:
             self._fail_count += 1
             self._failed_keys.add(result.key)
@@ -164,13 +171,16 @@ class SyncProgressDialog(QDialog):
             return
 
         # 有失败或被取消:停住让用户看清,再决定重试或关闭
-        verb = "已取消" if self._cancelled else "完成"
-        summary = f"—— {verb} {self._ok_count} · 失败 {self._fail_count} ——"
-        self.lbl_summary.setText(summary)
+        parts = [f"完成 {self._ok_count}"]
+        if self._cancelled_count:
+            parts.append(f"取消 {self._cancelled_count}")
+        if self._fail_count:
+            parts.append(f"失败 {self._fail_count}")
+        self.lbl_summary.setText("—— " + " · ".join(parts) + " ——")
         self.lbl_summary.setObjectName("secondary")
         self.lbl_summary.show()
         if self._fail_count:
-            # 收集失败任务对象供重试
+            # 收集失败任务对象供重试(取消的不算)
             self.failed_tasks = [
                 t for t in self._worker.tasks if t.mo_info.name in self._failed_keys
             ]
@@ -181,6 +191,13 @@ class SyncProgressDialog(QDialog):
     def _on_retry(self):
         self.retry = True
         self.accept()
+
+    def reject(self):
+        """X 按钮 / Esc 也走安全取消:绝不允许 worker 脱离视线在后台狂奔。"""
+        if self._worker and self._worker.isRunning():
+            self.on_cancel()
+        else:
+            super().reject()
 
     def on_cancel(self):
         """
@@ -195,4 +212,4 @@ class SyncProgressDialog(QDialog):
             self.btn_cancel.setEnabled(False)  # 防止重复点击
             self._worker.cancel()
         else:
-            self.reject()
+            super().reject()

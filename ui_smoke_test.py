@@ -57,8 +57,8 @@ from PyQt6.QtWidgets import QApplication
 from src.sync_tool.controller import SyncController
 from src.sync_tool.data import (
     ModSyncInfo2,
-    PostLoadAction,
     MoModInfo,
+    PostLoadAction,
     SourceModInfo,
     SyncStatus,
     TaskResult,
@@ -135,6 +135,7 @@ class FakeController(SyncController):
 def main() -> int:
     app = QApplication(sys.argv)
 
+
     # --- 主窗口(暗色) ---
     ctrl = FakeController()
     ui = SyncUI(ctrl)
@@ -203,6 +204,39 @@ def main() -> int:
     assert ok and Path("ui_dialog.png").stat().st_size > 0, "进度框截图失败"
     assert dlg._ok_count == 1 and dlg._fail_count == 1, "任务计数错误"
     assert len(dlg.failed_tasks) >= 0  # failed_tasks 在 finished_all 才收集
+
+    # --- 回归:取消的任务不计失败、不进重试列表 ---
+    tasks2 = [
+        make_item("ModC", SyncStatus.SYNCABLE, None, None, True),
+        make_item("ModD", SyncStatus.SYNCABLE, None, None, True),
+    ]
+    worker2 = SyncWorker(tasks2)
+    dlg2 = SyncProgressDialog(worker2, ui)
+    dlg2.show()
+    app.processEvents()
+    worker2.task_finished.emit(
+        TaskResult(key="ModC", ok=True, mo_info=tasks2[0].mo_info)
+    )
+    worker2.task_finished.emit(TaskResult(key="ModD", ok=False, cancelled=True))
+    worker2._is_cancelled = True
+    worker2.finished_all.emit()
+    app.processEvents()
+    assert dlg2._ok_count == 1, "成功计数错误"
+    assert dlg2._cancelled_count == 1, "取消计数错误"
+    assert dlg2._fail_count == 0, "取消的任务不应计为失败"
+    assert dlg2.failed_tasks == [], "取消的任务不应进入重试列表"
+    dlg2.close()
+
+    # --- 回归:worker 运行中按 X(reject)必须转成安全取消 ---
+    worker3 = SyncWorker([tasks2[0]])
+    dlg3 = SyncProgressDialog(worker3, ui)
+    dlg3.show()
+    app.processEvents()
+    worker3.isRunning = lambda: True  # 模拟运行中
+    dlg3.reject()
+    assert worker3._is_cancelled, "reject(X/Esc) 应触发 worker.cancel()"
+    assert dlg3.isVisible(), "worker 运行中 reject 不应直接关窗放任后台同步"
+    dlg3.close()
 
     dlg.close()
     ui.close()

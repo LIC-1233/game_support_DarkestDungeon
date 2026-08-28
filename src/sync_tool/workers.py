@@ -76,8 +76,13 @@ class SyncWorker(QThread):
                         result = self._process_single_task(task)
                 except Exception as e:
                     task_name = task.mo_info.name
-                    logger_worker.error(f"处理同步任务 {task_name} 时发生错误: {e}")
-                    result = TaskResult(key=task_name, ok=False, error=f"{e}")
+                    cancelled = self._check_cancel()
+                    if cancelled:
+                        logger_worker.info(f"同步任务 {task_name} 已被用户取消")
+                        result = TaskResult(key=task_name, ok=False, cancelled=True)
+                    else:
+                        logger_worker.error(f"处理同步任务 {task_name} 时发生错误: {e}")
+                        result = TaskResult(key=task_name, ok=False, error=f"{e}")
 
                 # worker 不修改任务对象,统一交给主线程落账
                 self.task_finished.emit(result)
@@ -304,9 +309,16 @@ class SyncWorker(QThread):
             复制成功返回 True,失败或被取消返回 False
         """
         try:
-            # 1. 统计文件总数(用于下方进度条)
+            # 1. 统计文件总数(用于下方进度条)。
+            #    大 mod(数万文件)的枚举本身就很耗时,期间也要响应取消,
+            #    否则点击取消后会长时间"没反应"。
             self.status_msg.emit(f"正在分析: {src.name} ...")
-            all_files = [f for f in src.rglob("*") if f.is_file()]
+            all_files: list[Path] = []
+            for i, entry in enumerate(src.rglob("*")):
+                if i % 1024 == 0 and self._check_cancel():
+                    return False
+                if entry.is_file():
+                    all_files.append(entry)
             total_files = len(all_files)
             self.progress_current.emit(0, total_files)
 

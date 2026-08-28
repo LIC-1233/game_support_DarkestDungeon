@@ -171,6 +171,8 @@ class TaskResult:
     error: str | None = None
     # 成功时:替换后的完整 mo_info(含终态、可能的改名/新路径)
     mo_info: MoModInfo | None = None
+    # 因取消而中断(不是失败):不计入失败、不进入重试列表
+    cancelled: bool = False
 
 
 def sanitize_mod_name(raw: str | None) -> str:

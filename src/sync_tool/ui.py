@@ -18,8 +18,8 @@ from PyQt6.QtWidgets import (
 from . import theme
 from .controller import SyncController
 from .data import ModSyncInfo2, PostLoadAction, SyncStatus
-from .dialogs import SyncProgressDialog
 from .detail import DetailPanel
+from .dialogs import SyncProgressDialog
 from .models import SyncListModel, SyncListProxyModel
 from .views import ModListView
 from .widgets import StatusFilterBar, Toast
@@ -374,3 +374,24 @@ class SyncUI(QWidget):
         if not getattr(self, "_titlebar_done", False):
             self._titlebar_done = True
             theme.apply_dark_title_bar(self)
+
+    def closeEvent(self, a0):
+        """关窗兜底:仍有批次在跑时先询问,避免 worker 脱离视线后台狂奔。"""
+        if self.controller.is_batch_running():
+            from PyQt6.QtWidgets import QMessageBox
+
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Icon.Question)
+            box.setWindowTitle("同步仍在进行")
+            box.setText("同步仍在后台进行,关闭窗口将中止剩余任务。\n是否中止并关闭?")
+            box.setStandardButtons(
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            )
+            box.setDefaultButton(QMessageBox.StandardButton.No)
+            box.setStyleSheet(theme.current().qss())
+            if box.exec() != QMessageBox.StandardButton.Yes:
+                if a0 is not None:
+                    a0.ignore()
+                return
+            self.controller.cancel_active_batch()
+        super().closeEvent(a0)
