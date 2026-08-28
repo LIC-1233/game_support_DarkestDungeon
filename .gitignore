@@ -18,3 +18,6 @@ lib
 tests/experiments
 # Runtime logs (src/utils/logger.py)
 logs/
+
+# UI smoke screenshots
+ui_*.png

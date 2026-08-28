@@ -262,6 +262,11 @@ class MobaseGateway:
     # refresh 节流
     # ------------------------------------------------------------------
 
+    def save_setting(self, key: str, value) -> None:
+        """插件全局设置(pluginSetting)。需要在 settings() 注册过键名,
+        否则 MO2 会抛"unknown plugin"异常。"""
+        self._organizer.setPluginSetting(PLUGIN_NAME, key, value)
+
     def request_refresh(self) -> None:
         """请求刷新 MO2(全 mods 目录重扫,昂贵)。
 

@@ -6,6 +6,7 @@ from ..config import (
     ASSETS_PATH,
 )
 from ..utils.instance_manager import managed
+from . import theme
 from .constants import PLUGIN_NAME
 from .controller import SyncController
 from .gateway import MobaseGateway
@@ -20,6 +21,10 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
 
     def init(self, organizer):
         self._organizer = organizer
+        # 主题持久化:MO2 plugin settings(键需在 settings() 里注册)
+        saved_theme = organizer.pluginSetting(PLUGIN_NAME, "theme")
+        theme.set_theme(str(saved_theme) if saved_theme else "dark")
+
         self._gateway = MobaseGateway(organizer)
         self._controller = SyncController(self._gateway)
         if self._widget is None:
@@ -49,7 +54,11 @@ class DarkestDungeonModSyncTool(mobase.IPluginTool):
         return True
 
     def settings(self):
-        return []
+        return [
+            mobase.PluginSetting(
+                "theme", "UI theme: 'dark' (Darkest Dungeon) or 'light'", "dark"
+            ),
+        ]
 
     def displayName(self):
         return "DD Mod Sync Tool"

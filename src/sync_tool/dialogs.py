@@ -1,46 +1,63 @@
-"""同步进度对话框:纯展示组件。
+"""同步进度对话框:任务清单式进度(逐个点亮)+ 失败重试。
 
 worker 的 request_*(RPC)信号由 controller 转接 gateway,本对话框只连接
 进度类信号;display 期间模态 exec() 保证主线程事件循环存活,
-这是 BlockingQueuedConnection 成立的前提(手册 §4 模式 B)。
+这是 BlockingQueuedConnection 成立的前提(见 mobase 线程手册 §4 模式 B)。
 
-同步失败不再弹模态消息框阻塞 worker,而是追加到对话框内日志区。
+失败项:行内 ✕ 标红,tooltip 显示错误全文;结束后出现 [重试失败的]。
 """
 
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QDialog,
     QLabel,
-    QPlainTextEdit,
+    QListWidget,
+    QListWidgetItem,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
-from .data import TaskResult
+from . import theme
+from .data import SyncStatus, TaskResult
 from .workers import SyncWorker
+
+_PENDING = "○"
+_RUNNING = "●"
+_DONE = "✓"
+_FAILED = "✕"
 
 
 class SyncProgressDialog(QDialog):
     def __init__(self, worker: SyncWorker, parent: QWidget | None = None):
         super().__init__(parent)
         self.setWindowTitle("同步进度")
-        self.resize(560, 420)
-        self.setModal(True)  # 模态窗口,阻塞父窗口交互
+        self.resize(520, 460)
+        self.setModal(True)
 
         self._worker = worker
         self._ok_count = 0
         self._fail_count = 0
+        self._cancelled = False
+        # 对外属性:结束后由 ui 读取
+        self.retry = False
+        self.failed_tasks = []
 
-        layout = QVBoxLayout()
+        self._row_by_key: dict[str, int] = {}
+        self._failed_keys: set[str] = set()
 
-        # 总进度（队列进度）
-        self.lbl_total = QLabel("总进度 (文件夹队列):")
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        # 总进度
+        self.lbl_total = QLabel("总进度:")
         self.bar_total = QProgressBar()
         layout.addWidget(self.lbl_total)
         layout.addWidget(self.bar_total)
 
-        # 当前进度（文件进度）
+        # 当前文件进度
         self.lbl_current = QLabel("当前任务:")
         self.bar_current = QProgressBar()
         layout.addWidget(self.lbl_current)
@@ -48,45 +65,122 @@ class SyncProgressDialog(QDialog):
 
         # 状态信息
         self.lbl_status = QLabel("准备就绪...")
-        self.lbl_status.setStyleSheet("color: #666;")
+        self.lbl_status.setObjectName("muted")
         layout.addWidget(self.lbl_status)
 
-        # 失败日志(替代逐个确认的模态弹窗,worker 不再被阻塞)
-        self.log = QPlainTextEdit()
-        self.log.setReadOnly(True)
-        self.log.setPlaceholderText("同步过程中出现的问题会显示在这里")
-        layout.addWidget(self.log, 1)
+        # 任务清单:每个 mod 一行,逐个点亮
+        self.task_list = QListWidget()
+        layout.addWidget(self.task_list, 1)
+        for i, task in enumerate(worker.tasks):
+            name = task.mo_info.name
+            item = QListWidgetItem(f" {_PENDING}  {name}")
+            self.task_list.addItem(item)
+            self._row_by_key[task.mo_info.name] = i
+
+        # 结束汇总 + 重试
+        self.lbl_summary = QLabel("")
+        self.lbl_summary.hide()
+        layout.addWidget(self.lbl_summary)
+        self.btn_retry = QPushButton("重试失败的")
+        self.btn_retry.setObjectName("primary")
+        self.btn_retry.hide()
+        self.btn_retry.clicked.connect(self._on_retry)
+        layout.addWidget(self.btn_retry, 0, Qt.AlignmentFlag.AlignCenter)
 
         # 取消按钮
         self.btn_cancel = QPushButton("取消")
-        layout.addWidget(self.btn_cancel)
-
-        self.setLayout(layout)
-
-        # 连接信号:只连进度/状态/结果,不连 request_* RPC 信号
-        self._worker.progress_total.connect(self.update_total)
-        self._worker.progress_current.connect(self.update_current)
-        self._worker.status_msg.connect(self.lbl_status.setText)
-        self._worker.task_finished.connect(self.on_task_finished)
-        self._worker.finished_all.connect(self.accept)  # 完成后关闭窗口
         self.btn_cancel.clicked.connect(self.on_cancel)
 
-    def update_total(self, current, total):
+        self.setStyleSheet(theme.current().qss())
+        self._style_row_states()
+
+        # 连接信号:只连进度/状态/结果,不连 request_* RPC 信号
+        self._worker.progress_total.connect(self.on_progress_total)
+        self._worker.progress_current.connect(self.on_progress_current)
+        self._worker.status_msg.connect(self.lbl_status.setText)
+        self._worker.task_finished.connect(self.on_task_finished)
+        self._worker.finished_all.connect(self.on_finished_all)
+
+    # ------------------------------------------------------------------
+    def on_progress_total(self, current: int, total: int):
         self.bar_total.setMaximum(total)
         self.bar_total.setValue(current)
         self.lbl_total.setText(f"总进度 ({current}/{total}):")
+        # 当前行标记为进行中
+        if 0 <= current < total:
+            item = self.task_list.item(current)
+            if item is not None:
+                item.setText(item.text().replace(_PENDING, _RUNNING, 1))
+                self._color_item(current, theme.current().gold)
 
-    def update_current(self, current, total):
+    def on_progress_current(self, current: int, total: int):
         self.bar_current.setMaximum(total)
         self.bar_current.setValue(current)
 
     def on_task_finished(self, result: TaskResult):
-        name = result.mo_info.name if result.mo_info else result.key
+        row = self._row_by_key.get(result.key)
+        if row is None:
+            return
+        item = self.task_list.item(row)
+        if item is None:
+            return
+
+        # 替换行首状态符(○/● → ✓/✕)
+        text = item.text()
+        for mark in (_PENDING, _RUNNING):
+            if mark in text:
+                item.setText(text.replace(mark, _DONE if result.ok else _FAILED, 1))
+                break
+
         if result.ok:
             self._ok_count += 1
+            self._color_item(row, theme.current().gold)
         else:
             self._fail_count += 1
-            self.log.appendPlainText(f"❌ [{name}] {result.error or '未知错误'}")
+            self._failed_keys.add(result.key)
+            item.setToolTip(result.error or "未知错误")
+            failed_color = theme.current().status.get(SyncStatus.SYNCFAILED)
+            self._color_item(row, failed_color.fg if failed_color else "#C43E3E")
+
+    def _color_item(self, row: int, color: str):
+        item = self.task_list.item(row)
+        if item is not None:
+            item.setForeground(QColor(color))
+
+    def _style_row_states(self):
+        t = theme.current()
+        # 待办行用次要色,状态色在完成时逐行设置
+        for i in range(self.task_list.count()):
+            item = self.task_list.item(i)
+            if item is not None:
+                item.setForeground(QColor(t.text_secondary))
+
+    # ------------------------------------------------------------------
+    def on_finished_all(self):
+        self._cancelled = self._worker._is_cancelled
+
+        if self._fail_count == 0 and not self._cancelled:
+            self.accept()  # 全部成功,直接关
+            return
+
+        # 有失败或被取消:停住让用户看清,再决定重试或关闭
+        verb = "已取消" if self._cancelled else "完成"
+        summary = f"—— {verb} {self._ok_count} · 失败 {self._fail_count} ——"
+        self.lbl_summary.setText(summary)
+        self.lbl_summary.setObjectName("secondary")
+        self.lbl_summary.show()
+        if self._fail_count:
+            # 收集失败任务对象供重试
+            self.failed_tasks = [
+                t for t in self._worker.tasks if t.mo_info.name in self._failed_keys
+            ]
+            self.btn_retry.show()
+        self.btn_cancel.setText("关闭")
+        self.btn_cancel.setEnabled(True)
+
+    def _on_retry(self):
+        self.retry = True
+        self.accept()
 
     def on_cancel(self):
         """
@@ -94,18 +188,11 @@ class SyncProgressDialog(QDialog):
         千万不要在这里调用 self.worker.wait():主线程若不处理事件,
         阻塞在 BlockingQueuedConnection 上的 worker 会与主线程互等死锁
         (手册 §4 模式 B 前提 1)。让 worker 在下一次循环检查时自行退出,
-        退出后触发 finished_all -> self.accept() 关闭窗口。
+        退出后触发 finished_all -> 收尾/关闭。
         """
         if self._worker and self._worker.isRunning():
             self.lbl_status.setText("正在停止任务...")
-            self.btn_cancel.setEnabled(False)  # 禁用按钮防止重复点击
+            self.btn_cancel.setEnabled(False)  # 防止重复点击
             self._worker.cancel()
         else:
             self.reject()
-
-    def accept(self) -> None:
-        if self._fail_count:
-            self.log.appendPlainText(
-                f"—— 完成 {self._ok_count},失败 {self._fail_count} ——"
-            )
-        super().accept()

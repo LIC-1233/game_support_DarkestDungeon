@@ -1,47 +1,44 @@
-"""同步工具主窗口(纯展示 + 编排入口)。
+"""同步工具主窗口(主从布局):左列表 + 右详情。
 
-mobase 相关的一切经 controller/gateway;本类只负责窗口、表格与交互。
+mobase 相关的一切经 controller/gateway;本类只负责窗口、布局与交互。
 """
 
-from PyQt6.QtCore import QModelIndex, Qt, QTimer
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
+    QSplitter,
     QStackedWidget,
-    QTableView,
     QVBoxLayout,
     QWidget,
 )
 
-from ..config import (
-    SYNC_TOOL_CLOSE_BUTTON_STYLE,
-    SYNC_TOOL_SYNC_BUTTON_STYLE,
-    SYNC_TOOL_TABLE_STYLE,
-    SYNC_TOOL_WINDOW_TITLE_STYLE,
-)
+from . import theme
 from .controller import SyncController
 from .data import ModSyncInfo2, PostLoadAction, SyncStatus
 from .dialogs import SyncProgressDialog
-from .models import STATUS_LABELS, SyncFilterProxyModel, SyncTableModel
-from .views import CustomTableView
+from .detail import DetailPanel
+from .models import SyncListModel, SyncListProxyModel
+from .views import ModListView
+from .widgets import StatusFilterBar, Toast
 
 
 class SyncUI(QWidget):
     def __init__(self, controller: SyncController, parent=None):
         super().__init__(parent)
         self.controller = controller
+        self.model: SyncListModel | None = None
+        self.proxy_model: SyncListProxyModel | None = None
         self._pending_action = PostLoadAction.NONE
-        self.model: SyncTableModel | None = None
-        self.proxy_model: SyncFilterProxyModel | None = None
-        self._widget_refresh_pending = False
+        self._loading_dots = 0
 
         self.setWindowTitle("DD Mod Sync Tool")
-        self.resize(1200, 700)
+        self.resize(1080, 680)
+        self.setMinimumSize(880, 480)  # 布局下限,防止内容把窗口顶大
         self._build_ui()
+        self.setStyleSheet(theme.current().qss())
 
         controller.scan_ready.connect(self.on_data_loaded)
         controller.scan_failed.connect(self.on_scan_failed)
@@ -49,142 +46,129 @@ class SyncUI(QWidget):
 
         self.refresh_data()
 
+    # ------------------------------------------------------------------
+    # 布局
+    # ------------------------------------------------------------------
+
     def _build_ui(self):
         layout = QVBoxLayout()
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(15)
+        layout.setContentsMargins(20, 14, 20, 14)
+        layout.setSpacing(12)
 
-        self.container_stack = QStackedWidget()
-        self.loading_label = QLabel("正在扫描 Mod 数据，请稍候...", self)
-        self.loading_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.loading_label.setStyleSheet("font-size: 16px; color: #666;")
-        self.table = self._build_table()
-
-        self.container_stack.addWidget(self.loading_label)
-        self.container_stack.addWidget(self.table)
-
-        layout.addLayout(self._build_title_bar())
+        layout.addLayout(self._build_header())
         layout.addLayout(self._build_toolbar())
-        layout.addWidget(self.container_stack)
+
+        # 内容区:扫描中 / 主从布局
+        self.container_stack = QStackedWidget()
+        self.container_stack.addWidget(self._build_loading_page())
+        self.container_stack.addWidget(self._build_master_detail())
+        layout.addWidget(self.container_stack, 1)
+
         layout.addLayout(self._build_footer())
         self.setLayout(layout)
 
-    def _build_title_bar(self) -> QHBoxLayout:
-        title_label = QLabel("Darkest Dungeon Mod Sync")
-        title_label.setStyleSheet(SYNC_TOOL_WINDOW_TITLE_STYLE)
+        self.toast = Toast(self)
 
-        title_layout = QHBoxLayout()
-        title_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title_layout.addWidget(title_label)
-        return title_layout
+    def _build_header(self) -> QHBoxLayout:
+        title_box = QVBoxLayout()
+        title_box.setSpacing(0)
+        subtitle = QLabel("D A R K E S T  D U N G E O N")
+        subtitle.setObjectName("subtitle")
+        title = QLabel("模组同步工具")
+        title.setObjectName("title")
+        title_box.addWidget(subtitle)
+        title_box.addWidget(title)
+
+        header = QHBoxLayout()
+        header.addLayout(title_box)
+        header.addStretch()
+
+        self.btn_theme = QPushButton("☀ 浅色")
+        self.btn_theme.setFixedWidth(88)
+        self.btn_theme.setToolTip("切换 明/暗 主题")
+        self.btn_theme.clicked.connect(self._toggle_theme)
+        header.addWidget(self.btn_theme)
+        return header
 
     def _build_toolbar(self) -> QHBoxLayout:
         toolbar = QHBoxLayout()
         toolbar.setSpacing(10)
 
+        self.filter_bar = StatusFilterBar()
+        self.filter_bar.filter_changed.connect(self._on_status_filter_changed)
+
         self.search_input = QLineEdit()
         self.search_input.setPlaceholderText("搜索 ID / 状态 / 名称 / 路径")
         self.search_input.setClearButtonEnabled(True)
-        self.search_input.setMinimumWidth(260)
+        self.search_input.setMinimumWidth(220)
+        self.search_input.setFixedWidth(260)
         self.search_input.textChanged.connect(self._on_filter_text_changed)
 
-        self.btn_clear_filter = QPushButton("清空")
-        self.btn_clear_filter.setFixedWidth(64)
-        self.btn_clear_filter.clicked.connect(self.search_input.clear)
-
         self.btn_sync_all = self._build_toolbar_button(
-            " 全部同步", "#1976d2", "#2196f3", self.run_all_sync
+            "全部同步", "primary", self.run_all_sync
         )
         self.btn_update_all = self._build_toolbar_button(
-            " 全部更新", "#2e7d32", "#4caf50", self.run_all_update
+            "全部更新", "", self.run_all_update
         )
         self.btn_upgrade_all = self._build_toolbar_button(
-            " 全部升级", "#f57c00", "#ff9800", self.run_all_upgrade
+            "全部升级", "", self.run_all_upgrade
         )
-        self.btn_refresh = self._build_toolbar_button(
-            " 刷新数据", "#3498db", "#2980b9", self.refresh_data
-        )
+        self.btn_refresh = self._build_toolbar_button("刷新数据", "", self.refresh_data)
 
+        toolbar.addWidget(self.filter_bar, 1)
         toolbar.addWidget(self.search_input)
-        toolbar.addWidget(self.btn_clear_filter)
-        toolbar.addStretch()
         toolbar.addWidget(self.btn_sync_all)
         toolbar.addWidget(self.btn_update_all)
         toolbar.addWidget(self.btn_upgrade_all)
         toolbar.addWidget(self.btn_refresh)
         return toolbar
 
-    def _build_toolbar_button(
-        self, text: str, color: str, hover: str, slot
-    ) -> QPushButton:
+    def _build_toolbar_button(self, text: str, role: str, slot) -> QPushButton:
         button = QPushButton(text)
-        button.setFixedWidth(100)
+        if role:
+            button.setObjectName(role)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {color};
-                color: white;
-                border-radius: 4px;
-                font-weight: bold;
-                padding: 5px;
-            }}
-            QPushButton:hover {{ background-color: {hover}; }}
-        """)
         button.clicked.connect(slot)
         return button
 
-    def _build_table(self) -> CustomTableView:
-        table = CustomTableView(self)
-        table.setShowGrid(False)
-        table.setAlternatingRowColors(True)
-        table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
-        table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
-        table.setSortingEnabled(True)
-        table.setStyleSheet(SYNC_TOOL_TABLE_STYLE)
+    def _build_loading_page(self) -> QWidget:
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.addStretch()
+        self.loading_label = QLabel("正在扫描 Mod 数据")
+        self.loading_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.loading_label.setStyleSheet("font-size: 16px;")
+        self.loading_label.setObjectName("secondary")
+        v.addWidget(self.loading_label)
+        v.addStretch()
 
-        header = table.horizontalHeader()
-        assert header is not None
-        header.setSectionsMovable(True)
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.setDefaultAlignment(
-            Qt.AlignmentFlag.AlignCenter | Qt.AlignmentFlag.AlignVCenter
-        )
-        header.setFixedHeight(40)
-        header.sortIndicatorChanged.connect(
-            lambda *_: self._schedule_visible_row_widget_rebuild()
-        )
+        self._loading_timer = QTimer(self)
+        self._loading_timer.setInterval(400)
+        self._loading_timer.timeout.connect(self._animate_loading_dots)
+        return page
 
-        scroll_bar = table.verticalScrollBar()
-        assert scroll_bar is not None
-        scroll_bar.valueChanged.connect(
-            lambda _: self._schedule_visible_row_widget_rebuild()
-        )
-
-        vertical_header = table.verticalHeader()
-        assert vertical_header is not None
-        vertical_header.setVisible(False)
-        vertical_header.setDefaultSectionSize(128)
-        return table
+    def _build_master_detail(self) -> QWidget:
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        self.list_view = ModListView(self)
+        self.list_view.setMinimumWidth(300)
+        self.detail_panel = DetailPanel()
+        self.detail_panel.sync_clicked.connect(self._on_detail_action)
+        splitter.addWidget(self.list_view)
+        splitter.addWidget(self.detail_panel)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([560, 440])
+        return splitter
 
     def _build_footer(self) -> QHBoxLayout:
         footer = QHBoxLayout()
         footer.addStretch()
-
         btn_close = QPushButton("关闭窗口")
-        btn_close.setFixedSize(100, 36)
-        btn_close.setStyleSheet(SYNC_TOOL_CLOSE_BUTTON_STYLE)
+        btn_close.setFixedSize(100, 32)
         btn_close.clicked.connect(self.close)
         footer.addWidget(btn_close)
         return footer
-
-    def _set_loading_state(self, loading: bool):
-        self.container_stack.setCurrentIndex(0 if loading else 1)
-        self.btn_refresh.setEnabled(not loading)
-        self.btn_sync_all.setEnabled(not loading)
-        self.btn_update_all.setEnabled(not loading)
-        self.btn_upgrade_all.setEnabled(not loading)
-        self.search_input.setEnabled(not loading)
-        self.btn_clear_filter.setEnabled(not loading)
 
     # ------------------------------------------------------------------
     # 扫描与数据加载
@@ -203,91 +187,153 @@ class SyncUI(QWidget):
         self._run_with_action(PostLoadAction.UPGRADE_ALL)
 
     def _run_with_action(self, action: PostLoadAction):
+        """设置待执行动作并触发扫描(pending 必须在扫描期间存活)。"""
         self._pending_action = action
-        self.refresh_data()
+        self.refresh_data(clear_pending=False)
 
-    def refresh_data(self):
+    def refresh_data(self, clear_pending: bool = True):
         """重新扫描数据并刷新 UI。
 
-        每次进入都清空待执行动作:动作只由 _run_with_action 设置、
-        在 on_data_loaded 中一次性消费 —— 修复旧版"取消全部同步后
-        关窗重开又自动开始"的问题。
+        手动入口(刷新按钮/开窗)清空待执行动作,防止旧动作在
+        下次加载时被意外执行(旧版"取消全部同步后关窗重开又自动开始");
+        批量按钮经 _run_with_action 传入 clear_pending=False 保留动作。
         """
-        self._pending_action = PostLoadAction.NONE
+        if clear_pending:
+            self._pending_action = PostLoadAction.NONE
         self._set_loading_state(True)
         self.controller.rescan()
 
     def on_data_loaded(self, data: list[ModSyncInfo2]):
-        self.model = SyncTableModel(data)
-        self.proxy_model = SyncFilterProxyModel(self)
+        self.model = SyncListModel(data)
+        self.proxy_model = SyncListProxyModel(self)
         self.proxy_model.setSourceModel(self.model)
         self.proxy_model.set_filter_text(self.search_input.text())
-        self.proxy_model.layoutChanged.connect(
-            self._schedule_visible_row_widget_rebuild
-        )
-        self.proxy_model.rowsInserted.connect(
-            lambda *_: self._schedule_visible_row_widget_rebuild()
-        )
-        self.proxy_model.rowsRemoved.connect(
-            lambda *_: self._schedule_visible_row_widget_rebuild()
-        )
-        self.proxy_model.modelReset.connect(self._schedule_visible_row_widget_rebuild)
+        self.proxy_model.set_status_filter(self.filter_bar.active_filter())
+        self.proxy_model.sort(0, Qt.SortOrder.AscendingOrder)
 
-        self.table.setModel(self.proxy_model)
-        self.table.apply_stretch_layout()
+        self.list_view.setModel(self.proxy_model)
+        selection_model = self.list_view.selectionModel()
+        if selection_model is not None:
+            selection_model.currentRowChanged.connect(self._on_current_changed)
+
+        self._update_filter_bar_counts()
         self._set_loading_state(False)
-        self._schedule_visible_row_widget_rebuild()
+
+        # 默认选中第一行,详情面板立即有内容
+        if self.proxy_model.rowCount() > 0:
+            self.list_view.setCurrentIndex(self.proxy_model.index(0, 0))
+        else:
+            self.detail_panel.show_item(None)
 
         # 一次性消费待执行动作
         action = self._pending_action
         self._pending_action = PostLoadAction.NONE
         if action == PostLoadAction.SYNC_ALL:
-            self._process_pending_sync(data)
+            self._process_pending(data, SyncStatus.SYNCABLE, "同步")
         elif action == PostLoadAction.UPDATE_ALL:
-            self._process_pending_update(data)
+            self._process_pending(data, SyncStatus.UPDATEABLE, "更新")
         elif action == PostLoadAction.UPGRADE_ALL:
-            self._process_pending_upgrade(data)
+            self._process_pending(data, SyncStatus.OUTDATED, "升级")
 
     def on_scan_failed(self, message: str):
         self._set_loading_state(False)
-        QMessageBox.critical(self, "扫描失败", f"扫描 Mod 数据时出错:\n{message}")
+        from PyQt6.QtWidgets import QMessageBox
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Critical)
+        box.setWindowTitle("扫描失败")
+        box.setText(f"扫描 Mod 数据时出错:\n{message}")
+        box.setStyleSheet(theme.current().qss())
+        box.exec()
+
+    def _process_pending(self, data: list[ModSyncInfo2], status: SyncStatus, verb: str):
+        tasks = [item for item in data if item.mo_info.sync_status == status]
+        if tasks:
+            self._execute_batch_tasks(tasks)
+        else:
+            self.toast.show_message(f"没有发现需要{verb}的 Mod")
+
+    # ------------------------------------------------------------------
+    # 过滤与选中联动
+    # ------------------------------------------------------------------
 
     def _on_filter_text_changed(self, text: str):
-        if not self.proxy_model:
+        if self.proxy_model:
+            self.proxy_model.set_filter_text(text)
+
+    def _on_status_filter_changed(self, status):
+        if self.proxy_model:
+            self.proxy_model.set_status_filter(status)
+            if self.proxy_model.rowCount() > 0:
+                self.list_view.setCurrentIndex(self.proxy_model.index(0, 0))
+            else:
+                self.detail_panel.show_item(None)
+
+    def _on_current_changed(self, current, _previous):
+        if not self.proxy_model or not current.isValid():
             return
-        self.proxy_model.set_filter_text(text)
-        self._schedule_visible_row_widget_rebuild()
+        source_index = self.proxy_model.mapToSource(current)
+        if not source_index.isValid() or self.model is None:
+            return
+        item = self.model.item_at(source_index.row())
+        self.detail_panel.show_item(item)
 
-    def _process_pending_sync(self, data: list[ModSyncInfo2]):
-        syncable_tasks = [
-            item for item in data if item.mo_info.sync_status == SyncStatus.SYNCABLE
-        ]
-        if syncable_tasks:
-            self._execute_batch_tasks(syncable_tasks)
-        else:
-            QMessageBox.information(self, "提示", "没有发现需要同步的 Mod。")
+    def _on_task_updated(self, task: ModSyncInfo2):
+        """controller 在主线程落账后的回调:刷新对应行与详情。"""
+        if not self.model or not self.proxy_model:
+            return
+        row = self.model.row_of(task)
+        if row is None:
+            return
+        self.model.refresh_row(row)  # dynamicSortFilter 自动重排
+        self._update_filter_bar_counts()
 
-    def _process_pending_update(self, data: list[ModSyncInfo2]):
-        updateable_tasks = [
-            item for item in data if item.mo_info.sync_status == SyncStatus.UPDATEABLE
-        ]
-        if updateable_tasks:
-            self._execute_batch_tasks(updateable_tasks)
-        else:
-            QMessageBox.information(self, "提示", "没有发现需要更新的 Mod。")
+        # 若正选中该任务,同步刷新详情
+        current = self.list_view.currentIndex()
+        if current.isValid():
+            source_index = self.proxy_model.mapToSource(current)
+            if source_index.isValid():
+                item = self.model.item_at(source_index.row())
+                if item is task:
+                    self.detail_panel.show_item(task)
 
-    def _process_pending_upgrade(self, data: list[ModSyncInfo2]):
-        outdated_tasks = [
-            item for item in data if item.mo_info.sync_status == SyncStatus.OUTDATED
-        ]
-        if outdated_tasks:
-            self._execute_batch_tasks(outdated_tasks)
+    def _update_filter_bar_counts(self):
+        if self.model is None:
+            return
+        counts: dict[SyncStatus, int] = {}
+        for i in range(self.model.rowCount()):
+            item = self.model.item_at(i)
+            if item is not None:
+                status = item.mo_info.sync_status
+                counts[status] = counts.get(status, 0) + 1
+        self.filter_bar.update_counts(counts)
+
+    def _animate_loading_dots(self):
+        self._loading_dots = (self._loading_dots + 1) % 4
+        self.loading_label.setText("正在扫描 Mod 数据" + "." * self._loading_dots)
+
+    def _set_loading_state(self, loading: bool):
+        self.container_stack.setCurrentIndex(0 if loading else 1)
+        for btn in (
+            self.btn_refresh,
+            self.btn_sync_all,
+            self.btn_update_all,
+            self.btn_upgrade_all,
+            self.btn_theme,
+        ):
+            btn.setEnabled(not loading)
+        self.search_input.setEnabled(not loading)
+        if loading:
+            self._loading_timer.start()
         else:
-            QMessageBox.information(self, "提示", "没有发现需要升级的 Mod。")
+            self._loading_timer.stop()
 
     # ------------------------------------------------------------------
     # 批量任务
     # ------------------------------------------------------------------
+
+    def _on_detail_action(self, task: ModSyncInfo2):
+        self._execute_batch_tasks([task])
 
     def _execute_batch_tasks(self, tasks: list[ModSyncInfo2]):
         """内部通用方法：启动进度弹窗执行批量任务"""
@@ -298,176 +344,33 @@ class SyncUI(QWidget):
         dlg = SyncProgressDialog(worker, self)
         dlg.exec()
 
-        # 批次结束:controller 已统一触发 MO2 refresh,这里只刷新本地模型
-        if self.model:
-            self.model.invalidate_filter_cache()
-            self.model.layoutChanged.emit()
-            if self.proxy_model:
-                self.proxy_model.invalidate()
-            self._schedule_visible_row_widget_rebuild()
-
-    def on_sync_clicked(self, source_row: int):
-        """处理同步按钮点击事件"""
-        if not self.model:
-            return
-        item = self.model.item_at(source_row)
-        if item is None:
-            return
-        self._execute_batch_tasks([item])
-
-    def _on_task_updated(self, task: ModSyncInfo2):
-        """controller 在主线程落账后的回调:刷新对应行。"""
-        if not self.model or not self.proxy_model:
-            return
-        row = self.model.row_of(task)
-        if row is None:
-            return
-        self.model.refresh_row(row)
-        self.proxy_model.invalidate()
-        self._schedule_visible_row_widget_rebuild()
+        if dlg.retry and dlg.failed_tasks:
+            self._execute_batch_tasks(dlg.failed_tasks)
 
     # ------------------------------------------------------------------
-    # 可见行 widget 重建
+    # 主题
     # ------------------------------------------------------------------
 
-    def _schedule_visible_row_widget_rebuild(self):
-        if self._widget_refresh_pending:
-            return
-        self._widget_refresh_pending = True
-        QTimer.singleShot(0, self._rebuild_visible_row_widgets)
+    def _toggle_theme(self):
+        new_name = "light" if theme.current().is_dark else "dark"
+        theme.set_theme(new_name)
+        self.controller.save_setting("theme", new_name)
+        self._apply_current_theme()
 
-    def _rebuild_visible_row_widgets(self):
-        self._widget_refresh_pending = False
-        if not self.model or not self.proxy_model:
-            return
+    def _apply_current_theme(self):
+        t = theme.current()
+        self.setStyleSheet(t.qss())
+        self.btn_theme.setText("☀ 浅色" if t.is_dark else "☾ 暗色")
+        self.filter_bar.refresh_theme()
+        self.detail_panel.refresh_theme()
+        viewport = self.list_view.viewport()
+        if viewport is not None:
+            viewport.update()
+        theme.apply_dark_title_bar(self)
 
-        for proxy_row in self._visible_proxy_rows():
-            self._update_action_button(proxy_row)
-            self._update_status_card(proxy_row)
-
-    def _visible_proxy_rows(self) -> range:
-        if not self.proxy_model:
-            return range(0)
-
-        row_count = self.proxy_model.rowCount()
-        if row_count == 0:
-            return range(0)
-
-        viewport = self.table.viewport()
-        if viewport is None:
-            return range(0, row_count)
-
-        first_row = self.table.rowAt(0)
-        if first_row < 0:
-            first_row = 0
-
-        last_row = self.table.rowAt(max(0, viewport.height() - 1))
-        if last_row < 0:
-            default_height = self.table.verticalHeader().defaultSectionSize()  # type: ignore
-            visible_rows = max(1, viewport.height() // max(1, default_height) + 1)
-            last_row = min(row_count - 1, first_row + visible_rows)
-
-        buffer_rows = 4
-        start = max(0, first_row - buffer_rows)
-        stop = min(row_count, last_row + buffer_rows + 1)
-        return range(start, stop)
-
-    def _map_from_source(self, source_index: QModelIndex) -> QModelIndex:
-        if not self.proxy_model or not source_index.isValid():
-            return QModelIndex()
-        return self.proxy_model.mapFromSource(source_index)
-
-    def _source_row_for_proxy_row(self, proxy_row: int) -> int | None:
-        if not self.proxy_model:
-            return None
-        proxy_index = self.proxy_model.index(proxy_row, 0)
-        source_index = self.proxy_model.mapToSource(proxy_index)
-        return source_index.row() if source_index.isValid() else None
-
-    def _update_status_card(self, proxy_row: int):
-        """为指定可见行创建并注入状态卡片"""
-        if not self.model or not self.proxy_model:
-            return
-
-        source_row = self._source_row_for_proxy_row(proxy_row)
-        if source_row is None:
-            return
-        item = self.model.item_at(source_row)
-        if item is None:
-            return
-
-        status_col_idx = SyncTableModel._ID_TO_INDEX["status"]
-        status = item.mo_info.sync_status
-        status_style = {
-            SyncStatus.SYNCABLE: ("#1976d2", "#e3f2fd"),
-            SyncStatus.UPDATEABLE: ("#2e7d32", "#e8f5e9"),
-            SyncStatus.OUTDATED: ("#f57c00", "#fff3e0"),
-            SyncStatus.SYNCED: ("#757575", "#f5f5f5"),
-            SyncStatus.SYNCFAILED: ("#d32f2f", "#ffebee"),
-        }
-        text = STATUS_LABELS.get(status, status.name)
-        color, bg_color = status_style.get(status, ("#7f8c8d", "#ffffff"))
-
-        container = QWidget()
-        layout = QHBoxLayout(container)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        label = QLabel(text)
-        label.setFixedSize(65, 22)
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        label.setStyleSheet(f"""
-            QLabel {{
-                color: {color};
-                background-color: {bg_color};
-                border: 1px solid {color};
-                border-radius: 11px;
-                font-size: 11px;
-                font-weight: bold;
-            }}
-        """)
-
-        layout.addWidget(label)
-        index = self.proxy_model.index(proxy_row, status_col_idx)
-        self.table.setIndexWidget(index, container)
-
-    def _update_action_button(self, proxy_row: int):
-        """为指定可见行创建并注入操作按钮"""
-        if not self.model or not self.proxy_model:
-            return
-
-        source_row = self._source_row_for_proxy_row(proxy_row)
-        if source_row is None:
-            return
-        item = self.model.item_at(source_row)
-        if item is None:
-            return
-
-        action_col_idx = SyncTableModel._ID_TO_INDEX["action"]
-        btn_text = "同步"
-        btn_style = SYNC_TOOL_SYNC_BUTTON_STYLE
-
-        if item.mo_info.sync_status == SyncStatus.UPDATEABLE:
-            btn_text = "更新"
-            btn_style += "QPushButton { background-color: #27ae60; }"
-        elif item.mo_info.sync_status == SyncStatus.OUTDATED:
-            btn_text = "升级"
-            btn_style += "QPushButton { background-color: #f39c12; }"
-        elif item.mo_info.sync_status == SyncStatus.SYNCED:
-            btn_text = "重新同步"
-            btn_style += "QPushButton { background-color: #95a5a6; }"
-
-        container_widget = QWidget()
-        container_layout = QHBoxLayout(container_widget)
-        container_layout.setContentsMargins(0, 0, 0, 0)
-        container_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-        btn = QPushButton(btn_text)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setFixedSize(75, 28)
-        btn.setStyleSheet(btn_style)
-        btn.clicked.connect(lambda checked, r=source_row: self.on_sync_clicked(r))
-
-        container_layout.addWidget(btn)
-        index = self.proxy_model.index(proxy_row, action_col_idx)
-        self.table.setIndexWidget(index, container_widget)
+    def showEvent(self, a0):
+        super().showEvent(a0)
+        # winId 就绪后设置 DWM 暗色标题栏(仅首次需要)
+        if not getattr(self, "_titlebar_done", False):
+            self._titlebar_done = True
+            theme.apply_dark_title_bar(self)

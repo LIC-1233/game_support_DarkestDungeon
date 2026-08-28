@@ -178,6 +178,13 @@ class SyncController(QObject):
     # 手动操作
     # ------------------------------------------------------------------
 
+    def save_setting(self, key: str, value) -> None:
+        """持久化插件全局设置(主题等)。失败静默——仅影响偏好。"""
+        try:
+            self._gateway.save_setting(key, value)
+        except GatewayError:
+            logger.warning(f"保存插件设置失败: {key}={value}")
+
     def mark_synced(self, task: ModSyncInfo2) -> str | None:
         """右键"设为已就绪"。成功返回 None,失败返回面向用户的错误信息。"""
         try:

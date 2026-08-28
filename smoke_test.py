@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, ".")
+from src.sync_tool.scanner import IdGenerator
 from src.sync_tool.data import (
     ModSyncInfo2,
     MoModInfo,
@@ -19,7 +20,9 @@ def make_task(status=SyncStatus.UPDATEABLE, source=True):
         path=Path("mods/X"), sync_status=status, name="X", timeupdated=100, id="123"
     )
     src = (
-        SourceModInfo(path=Path("ws/123"), id="123", timeupdated=200) if source else None
+        SourceModInfo(path=Path("ws/123"), id="123", timeupdated=200)
+        if source
+        else None
     )
     return ModSyncInfo2(id="123", mo_info=mo, source_info=src)
 
@@ -60,8 +63,6 @@ assert sanitize_mod_name('a<b>:/c|?*"\\d e.') == "a_b___c_____d e"
 assert sanitize_mod_name(None) == "Unnamed_Mod"
 
 # 6. IdGenerator 跳号
-from src.sync_tool.scanner import IdGenerator
-
 gen = IdGenerator({0, 1, 3})
 assert [gen.next(), gen.next()] == ["2", "4"]
 

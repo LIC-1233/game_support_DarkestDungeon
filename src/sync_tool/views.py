@@ -1,146 +1,131 @@
-"""同步工具视图组件"""
+"""同步工具视图组件(左侧列表 + 右侧详情)。"""
 
 from typing import TYPE_CHECKING
 
-from PyQt6.QtCore import QModelIndex, Qt
-from PyQt6.QtWidgets import (
-    QHeaderView,
-    QMenu,
-    QMessageBox,
-    QTableView,
-)
+from PyQt6.QtCore import QModelIndex, QSize, Qt
+from PyQt6.QtGui import QColor, QFont, QPainter, QPen
+from PyQt6.QtWidgets import QListView, QMenu, QMessageBox, QStyledItemDelegate, QStyle
 
-from .ui_config import COLUMNS, WidthType
+from . import theme
+from .data import ModSyncInfo2, SyncStatus
+from .models import STATUS_LABELS
 
 if TYPE_CHECKING:
     from .ui import SyncUI
 
+STATUS_DOT = {
+    SyncStatus.SYNCABLE: "●",
+    SyncStatus.UPDATEABLE: "●",
+    SyncStatus.OUTDATED: "●",
+    SyncStatus.SYNCED: "○",
+    SyncStatus.SYNCFAILED: "✕",
+}
 
-class CustomTableView(QTableView):
+
+class ModListDelegate(QStyledItemDelegate):
+    """自绘行:左状态色条 + 状态圆点 + 名称/状态两行。
+
+    相比 setIndexWidget,delegate 无滚动重建开销,行高也更紧凑。
+    """
+
+    DOT_SIZE = 10
+    BAR_WIDTH = 3
+    H_PAD = 10
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._row_height = 56
+
+    def paint(self, painter: QPainter | None, option, index):
+        item: ModSyncInfo2 | None = index.data(Qt.ItemDataRole.UserRole)
+        if item is None or painter is None:
+            super().paint(painter, option, index)
+            return
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = option.rect
+        t = theme.current()
+        status = item.mo_info.sync_status
+        color = t.status.get(status, theme.StatusColor(t.text_secondary, t.panel_bg))
+
+        # 背景:普通/hover/选中
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        if selected:
+            painter.fillRect(rect, QColor(t.panel_selected))
+        elif hovered:
+            painter.fillRect(rect, QColor(t.panel_hover))
+        else:
+            painter.fillRect(rect, QColor(t.panel_bg))
+
+        # 左侧状态色条(色弱可辨的行级线索)
+        painter.fillRect(
+            rect.left(), rect.top(), self.BAR_WIDTH, rect.height(), QColor(color.fg)
+        )
+
+        # 状态圆点
+        dot_y = rect.top() + 17
+        painter.setPen(QPen(QColor(color.fg)))
+        font = QFont(option.font)
+        font.setPixelSize(self.DOT_SIZE + 4)
+        painter.setFont(font)
+        painter.drawText(
+            rect.left() + self.H_PAD,
+            dot_y - self.DOT_SIZE,
+            self.DOT_SIZE * 2,
+            self.DOT_SIZE * 2,
+            Qt.AlignmentFlag.AlignCenter,
+            STATUS_DOT.get(status, "●"),
+        )
+
+        # 名称(主行)
+        text_left = rect.left() + self.H_PAD + self.DOT_SIZE + 10
+        name_font = QFont(option.font)
+        name_font.setBold(True)
+        painter.setFont(name_font)
+        painter.setPen(QPen(QColor(t.text_primary)))
+        painter.drawText(
+            text_left,
+            rect.top() + 4,
+            rect.width() - text_left - self.H_PAD,
+            22,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            item.mo_info.name,
+        )
+
+        # 状态 + 源名称(副行)
+        sub_font = QFont(option.font)
+        sub_font.setPixelSize(sub_font.pixelSize() if sub_font.pixelSize() > 0 else 16)
+        painter.setFont(sub_font)
+        source_name = item.source_info.name if item.source_info else "无源"
+        sub_text = f"{STATUS_LABELS.get(status, status.name)} · {source_name}"
+        sub_color = t.text_secondary if status == SyncStatus.SYNCED else color.fg
+        painter.setPen(QPen(QColor(sub_color)))
+        painter.drawText(
+            text_left,
+            rect.top() + 28,
+            rect.width() - text_left - self.H_PAD,
+            20,
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            sub_text,
+        )
+        painter.restore()
+
+    def sizeHint(self, option, index) -> QSize:
+        return QSize(0, self._row_height)
+
+
+class ModListView(QListView):
+    """左侧 mod 列表。"""
+
     def __init__(self, parent: "SyncUI"):
         super().__init__(parent)
         self.parent_ui = parent
-        # 记录每列的当前权重（如果是 stretch 类型）
-        self.current_weights = {}
-        self._lock_resize = False
-
-        # 必须先设置 model 才能初始化，这里逻辑在 setModel 后调用
-        header = self.horizontalHeader()
-        assert header is not None
-        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        header.sectionResized.connect(self.on_section_resized)
-
-    def setModel(self, model):
-        super().setModel(model)
-        if model:
-            self.init_weights()
-
-    def init_weights(self):
-        """从模型配置中初始化原始权重"""
-        total_w = 0
-        for column in COLUMNS:
-            if column.width_type == WidthType.STRETCH:
-                total_w += column.weight
-
-        for i, column in enumerate(COLUMNS):
-            if column.width_type == WidthType.STRETCH:
-                if total_w > 0:
-                    self.current_weights[i] = column.weight / total_w
-                else:
-                    self.current_weights[i] = 0
-
-    def on_section_resized(self, index: int, old_size, new_size):
-        """核心逻辑：用户拖动时，邻近列补偿，并更新权重"""
-        model = self.model()
-        if self._lock_resize or not model:
-            return
-
-        column = COLUMNS[index]
-        if column.width_type == WidthType.FIXED:
-            # 如果是固定列，不允许用户改变宽度（强行回弹）
-            self._lock_resize = True
-            self.setColumnWidth(index, column.default_width)
-            self._lock_resize = False
-            return
-
-        # 计算宽度增量
-        delta = new_size - old_size
-
-        # 寻找右侧第一个 stretch 列进行补偿
-        target_idx = -1
-        for i in range(index + 1, model.columnCount()):
-            if COLUMNS[i].width_type == WidthType.STRETCH:
-                target_idx = i
-                break
-
-        if target_idx != -1:
-            self._lock_resize = True
-            target_new_w = self.columnWidth(target_idx) - delta
-            min_w = COLUMNS[target_idx].min_width
-
-            if target_new_w > min_w:
-                self.setColumnWidth(target_idx, target_new_w)
-            else:
-                # 右侧列不够扣了，限制当前列的增长
-                adjusted_new_w = old_size + (self.columnWidth(target_idx) - min_w)
-                self.setColumnWidth(index, adjusted_new_w)
-                self.setColumnWidth(target_idx, min_w)
-            self._lock_resize = False
-
-        # 拖动完成后，必须根据当前像素宽度更新权重，否则下一次 resizeEvent 会重置比例
-        self.update_weights_from_actual_widths()
-
-    def update_weights_from_actual_widths(self):
-        """根据当前像素占比，反推权重"""
-        stretch_indices = [
-            i for i in range(len(COLUMNS)) if COLUMNS[i].width_type == WidthType.STRETCH
-        ]
-        total_stretch_px = sum(self.columnWidth(i) for i in stretch_indices)
-
-        if total_stretch_px > 0:
-            for i in stretch_indices:
-                self.current_weights[i] = self.columnWidth(i) / total_stretch_px
-
-    def resizeEvent(self, e):
-        """窗口缩放时，应用 current_weights"""
-        super().resizeEvent(e)
-        self.apply_stretch_layout()
-
-    def apply_stretch_layout(self):
-        viewport = self.viewport()
-        if not self.model() or not self.current_weights or not viewport:
-            return
-
-        self._lock_resize = True
-        total_width = viewport.width()
-
-        # 计算固定列占用的空间
-        fixed_sum = 0
-        stretch_indices: list[int] = []
-        for i, info in enumerate(COLUMNS):
-            if info.width_type == WidthType.FIXED:
-                self.setColumnWidth(i, info.default_width)
-                fixed_sum += info.default_width
-            else:
-                stretch_indices.append(i)
-
-        # 分配剩余空间
-        available_w = total_width - fixed_sum
-        if available_w > 0:
-            used_w = 0
-            for i in stretch_indices[:-1]:  # 最后一列前
-                w = int(available_w * self.current_weights[i])
-                min_w = COLUMNS[i].min_width
-                final_w = max(w, min_w)
-                self.setColumnWidth(i, final_w)
-                used_w += final_w
-
-            # 最后一列填满余缺，防止精度丢失出现缝隙
-            if stretch_indices:
-                last_idx = stretch_indices[-1]
-                self.setColumnWidth(last_idx, max(0, available_w - used_w))
-
-        self._lock_resize = False
+        self.setItemDelegate(ModListDelegate(self))
+        self.setMouseTracking(True)  # hover 高亮
+        self.setSelectionMode(QListView.SelectionMode.SingleSelection)
+        self.setUniformItemSizes(True)
 
     def contextMenuEvent(self, a0):
         if not self.model() or not a0:
@@ -150,17 +135,13 @@ class CustomTableView(QTableView):
             return
 
         menu = QMenu(self)
-        set_synced_action = menu.addAction("设为[已就绪]")
-        if set_synced_action:
-            set_synced_action.triggered.connect(lambda: self.on_set_status(index))
-
+        action = menu.addAction("设为[已就绪]")
+        if action:
+            action.triggered.connect(lambda: self.on_set_status(index))
         menu.exec(a0.globalPos())
 
     def on_set_status(self, index: QModelIndex):
-        model = self.model()
-        if not model:
-            return
-        data = model.data(index, Qt.ItemDataRole.UserRole)  # 获取当前行数据
+        data = index.data(Qt.ItemDataRole.UserRole)
         if data is None:
             return
         # 状态迁移与持久化全部走 controller;失败面向用户提示
