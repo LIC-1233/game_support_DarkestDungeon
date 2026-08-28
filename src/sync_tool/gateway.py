@@ -184,23 +184,43 @@ class MobaseGateway:
     # 写操作(全部主线程)
     # ------------------------------------------------------------------
 
-    def _require_mod(self, mod_name: str, action: str) -> mobase.IModInterface:
+    def _resolve_mod(self, mod_name: str, action: str) -> mobase.IModInterface:
         mod = self._organizer.modList().getMod(mod_name)
         if mod is None:
             raise GatewayError(f"无法找到 Mod 来{action}: {mod_name}")
         return mod
 
     def create_mod(self, name: str) -> ModRef:
-        """创建新的 MO2 mod。目标目录已存在时 MO2 会弹覆盖/合并/改名对话框,
-        因此只能主线程调用(手册 §3)。"""
+        """创建新的 MO2 mod,并立即 refresh 使其名字登记进索引。
+
+        目标目录已存在时 MO2 会弹覆盖/合并/改名对话框,因此只能主线程调用
+        (手册 §3)。refresh 不是可选优化而是安全前提(手册 §5 坑 1):
+        createMod 只把新 ModInfo 放进 s_Collection、不更新名字索引
+        s_ModsByName;若不 refresh 就继续 addCategory(新标签) →
+        CategoryFactory::saveCategories → MainWindow::categoriesSaved
+        会遍历 allMods() 并对每个 mod 调 ModInfo::getByName ——
+        该函数对未知名字做 s_Collection[UINT_MAX] 野读,直接崩溃
+        (实测 dump 定位,2026-08-28)。refresh → updateFromDisc →
+        updateIndices 是唯一能登记新名字的公开途径。
+        实测本规模实例 updateFromDisc 约 44ms,每个新 mod 一次可接受。
+        """
         mod = self._organizer.createMod(mobase.GuessedString(name))
         if mod is None:
             raise GatewayError(f"创建 Mod 失败: {name}(organizer 返回空接口)")
-        return ModRef(name=mod.name(), path=Path(mod.absolutePath()))
+        mod_name = mod.name()
+        mod_path = Path(mod.absolutePath())
+
+        # refresh 会重建全部 ModInfo 对象,上面拿到的接口随即失效,
+        # 刷新后重新按名字解析(此时名字已登记,一定能找到)
+        self._organizer.refresh()
+        registered = self._organizer.modList().getMod(mod_name)
+        if registered is None:
+            raise GatewayError(f"创建 Mod 后无法在列表中找到它: {mod_name}")
+        return ModRef(name=mod_name, path=mod_path)
 
     def write_state(self, mod_name: str, mo_info: MoModInfo) -> None:
         """把 mo_info 的持久化字段写入 MO2 plugin settings(meta.ini)。"""
-        mod = self._require_mod(mod_name, "保存设置")
+        mod = self._resolve_mod(mod_name, "保存设置")
         self._ensure_paths()
 
         if mo_info.id is not None:
@@ -242,7 +262,7 @@ class MobaseGateway:
         依赖随后的 write_state → saveMeta() 把版本一起写盘,
         所以 worker 里必须先 apply_metadata 再 write_state(顺序不能反)。
         """
-        mod = self._require_mod(mod_name, "更新元数据")
+        mod = self._resolve_mod(mod_name, "更新元数据")
 
         if xml_data.versions:
             mod.setVersion(mobase.VersionInfo(*xml_data.versions))

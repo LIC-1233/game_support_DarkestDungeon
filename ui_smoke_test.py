@@ -51,12 +51,17 @@ _fake_mobase.ModDataChecker.CheckReturn = type(
 )
 _fake_mobase.ModDataContent.Content = type("Content", (), {})
 _fake_mobase.ModState.ACTIVE = 1
+# gateway 用到的可调用符号
+_fake_mobase.GuessedString = lambda x: x
+_fake_mobase.VersionInfo = lambda *a, **k: a
 
 from PyQt6.QtWidgets import QApplication
 
+from src.sync_tool.constants import PLUGIN_NAME
 from src.sync_tool.controller import SyncController
 from src.sync_tool.data import (
     ModSyncInfo2,
+    ModXmlData,
     MoModInfo,
     PostLoadAction,
     SourceModInfo,
@@ -64,6 +69,7 @@ from src.sync_tool.data import (
     TaskResult,
 )
 from src.sync_tool.dialogs import SyncProgressDialog
+from src.sync_tool.gateway import MobaseGateway
 from src.sync_tool.ui import SyncUI
 from src.sync_tool.workers import SyncWorker
 
@@ -132,9 +138,126 @@ class FakeController(SyncController):
         pass  # 无 mobase,跳过持久化
 
 
+class FakeMo2Mod:
+    """IModInterface 最小模拟。"""
+
+    def __init__(self, name):
+        self._name = name
+        self.settings: dict[tuple[str, str], object] = {}
+        self.version = None
+        self.category_names: list[str] = []
+        self.url_value = ""
+
+    def name(self):
+        return self._name
+
+    def absolutePath(self):
+        return f"mods/{self._name}"
+
+    def pluginSetting(self, plugin, key):
+        return self.settings.get((plugin, key))
+
+    def setPluginSetting(self, plugin, key, value):
+        self.settings[(plugin, key)] = value
+
+    def setVersion(self, version):
+        self.version = version
+
+    def categories(self):
+        return list(self.category_names)
+
+    def addCategory(self, category):
+        self.category_names.append(category)
+
+    def url(self):
+        return self.url_value
+
+    def setUrl(self, url):
+        self.url_value = url
+
+
+class FakeMo2Organizer:
+    """IOrganizer 最小模拟,复刻 MO2 的关键坑行为:
+    createMod 只把对象放进集合,不更新名字索引(s_ModsByName),
+    getMod(新名字) 要到下一次 refresh(updateIndices) 才找得到。
+    """
+
+    def __init__(self):
+        self.mods: dict[str, FakeMo2Mod] = {}  # ≈ s_Collection
+        self.indexed: dict[str, FakeMo2Mod] = {}  # ≈ s_ModsByName
+        self.refresh_count = 0
+        self._mod_list = _FakeMo2ModList(self)
+
+    def modList(self):
+        return self._mod_list
+
+    def createMod(self, name):
+        mod = FakeMo2Mod(name)
+        self.mods[name] = mod  # 进集合;名字索引刻意不更新(MO2 真实行为)
+        return mod
+
+    def refresh(self):
+        self.refresh_count += 1
+        self.indexed = dict(self.mods)  # ≈ updateIndices()
+
+
+class _FakeMo2ModList:
+    def __init__(self, organizer: FakeMo2Organizer):
+        self._organizer = organizer
+
+    def getMod(self, name):
+        return self._organizer.indexed.get(name)
+
+
+def test_gateway_create_mod_registers_name():
+    """回归(2026-08-28 MO2 级崩溃,已用 dump 定位):
+    createMod 只进 s_Collection 不登记名字索引 s_ModsByName ——
+    若不立即 refresh,后续 addCategory(新标签) → saveCategories →
+    MainWindow::categoriesSaved → ModInfo::getByName 会做
+    s_Collection[UINT_MAX] 野读导致 MO2 崩溃。
+    gateway.create_mod 必须内部 refresh 登记名字后才能放行。"""
+    organizer = FakeMo2Organizer()
+    gw = MobaseGateway(organizer)
+    gw._paths_discovered = True  # 跳过 Steam/Registry 采集(测试环境无 MO2)
+    gw._workshop_path = Path("workshop")
+    gw._local_mods_path = Path("local_mods")
+
+    # 假 organizer 复刻 MO2:createMod 后、refresh 前名字不可索引
+    ref = gw.create_mod("NewMod")
+    assert ref.name == "NewMod" and ref.path == Path("mods/NewMod")
+    assert organizer.refresh_count >= 1, "create_mod 必须内部 refresh 登记名字"
+    assert organizer.indexed.get("NewMod") is organizer.mods["NewMod"], (
+        "refresh 后名字必须进入索引"
+    )
+
+    # 名字已登记:后续写入按名字解析全部成功(首次同步丢元数据回归)
+    info = MoModInfo(
+        path=Path("mods/NewMod"),
+        sync_status=SyncStatus.SYNCED,
+        name="NewMod",
+        id="123",
+        timeupdated=1,
+        isworkshop=True,
+    )
+    gw.write_state("NewMod", info)
+    gw.apply_metadata(
+        "NewMod",
+        ModXmlData(versions=(1, 2, 3), tags=["tagA"], published_file_id="123"),
+    )
+
+    mod = organizer.mods["NewMod"]
+    assert mod.settings[(PLUGIN_NAME, "id")] == "123"
+    assert mod.settings[(PLUGIN_NAME, "sync_status")] == "SYNCED"
+    assert mod.version == (1, 2, 3)
+    assert "tagA" in mod.category_names
+    assert "123" in mod.url_value
+
+
 def main() -> int:
     app = QApplication(sys.argv)
 
+    # --- 回归:gateway 对新建 mod 的接口缓存(首次同步丢元数据) ---
+    test_gateway_create_mod_registers_name()
 
     # --- 主窗口(暗色) ---
     ctrl = FakeController()

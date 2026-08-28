@@ -126,7 +126,37 @@ BlockingQueuedConnection 期间主线程 Python 槽可以执行——**这个模
 | 用 `QThreadPool.globalInstance()` | 与 MO2 自己的 C++ 任务共享,互相饿死;建自己的实例 |
 | 长纯 Python 循环放后台还不让出 GIL | 主线程 trampoline 等不到 GIL,MO2 UI 卡 |
 
-## 5. 对 sync_tool 现有代码的裁定
+## 5. 已知 MO2 坑(实机踩过)
+
+### 坑 1:createMod 之后必须立即 refresh,否则 MO2 随机崩溃(2026-08-28 dump 定位)
+
+- **源码**:`ModInfo::createFrom`(`modinfo.cpp:85`)只把新 ModInfo 放进
+  `s_Collection`,**不更新名字索引 `s_ModsByName`**;索引只在 `updateIndices()`
+  里重建,而它只被 `updateFromDisc`(即 `organizer.refresh()`)调用。
+- **轻度症状**:createMod 后立刻 `getMod(名字)` 返回 None → 首次同步的 mod
+  元数据全部静默丢失(接口缓存方案可解决到这一层)。
+- **重度症状(MO2 级崩溃,接口缓存救不了)**:
+  ```
+  mod.addCategory(新标签)
+  → CategoryFactory::addCategory → saveCategories()        [categories.cpp]
+  → emit categoriesSaved()                                 [categories.cpp:230]
+  → MainWindow::categoriesSaved()                          [mainwindow.cpp:459 直连]
+  → for (name : modList()->allMods())                      [含刚建的 mod!]
+     → ModInfo::getByName(name)                            [modinfo.cpp:165]
+        → s_Collection[ModInfo::getIndex(name)]            [未知名 → UINT_MAX]
+        → s_Collection[4294967295] 野读 → 崩溃             [无任何越界检查]
+  ```
+  崩溃的"随机性"来自:仅当 mod 带来**尚不存在的新分类标签**时才会触发
+  `saveCategories`;标签都是旧的则 `getCategoryID` 直接命中,相安无事。
+- **对策(唯一)**:createMod 后**立即** `organizer.refresh()`(在同一个
+  RPC 处理器内、返回事件循环之前),让 `updateIndices` 登记名字。实测
+  30 个 mod 的实例 updateFromDisc 约 44ms,每个新 mod 一次完全可接受。
+  ~~缓存 createMod 返回的接口~~:能解决 getMod 找不到,但完全挡不住上面
+  这条信号级联,已被实测否决。
+- 同族坑:刚创建的 ModInfo 读到的 nexusId 是 meta.ini 里的占位值
+  (modid=0),不要立即信它。
+
+## 6. 对 sync_tool 现有代码的裁定
 
 | 现状 | 裁定 |
 |---|---|
@@ -135,13 +165,13 @@ BlockingQueuedConnection 期间主线程 Python 槽可以执行——**这个模
 | 四个 `request_*` 信号 BlockingQueuedConnection | ✅ 实测可行 |
 | `on_cancel` 不 `wait()`,靠 `finished_all` 关窗 | ✅ 正确避开了死锁 |
 | `setVersion` 在 `save_settings` 之前执行 | ✅ 巧但正确:`setVersion` 只标脏,随后 `setPluginSetting`→`saveMeta()` 把 version 一起写盘——**顺序反了会丢 version** |
-| `organizer.refresh()` 每个 mod createMod 后调一次 + on_data_loaded 一次 | ⚠️ 功能正确但每次都是全盘重扫;批量同步 N 个 mod = N+1 次 refresh,应只在批次末尾调一次 |
+| `create_mod` 内部 createMod 后立即 refresh | ✅ 强制要求(坑 1),曾经以为可省(N+1 优化),dump 证明不能省 |
 | `ui.py` 直接 `self.loader = DataLoader(...)` 重赋值 | ❌ 旧 QThread 若还在跑,Python 引用被 GC → 硬崩 |
 | `SyncTableModel._data` 与 `SyncWorker.tasks` 共享同一批 `ModSyncInfo2` 可变对象 | ⚠️ Python 层竞态;靠模态进度框侥幸成立 |
 | `game.py` mappings() 里等扫描 30s | ✅ 合规(本来就在主线程同步上下文),有超时 |
 | workers 后台 `find_workshop_data` 解析 vdf | ✅ 纯文件解析,无 mobase |
 
-## 6. 重构准则(浓缩版)
+## 7. 重构准则(浓缩版)
 
 1. **一个门面**:所有 mobase 调用收敛到一个只在主线程实例化的类(Gateway)。
    worker 的每个信号对应门面的一个方法,信号参数/返回只走纯数据。
